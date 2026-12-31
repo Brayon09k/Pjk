@@ -1,0 +1,2052 @@
+-- =========================================================
+-- NovaCLI — launcher visual
+-- Base de módulos: Mz URIEL 6.0
+-- Módulo de teste: ESP "Chapéu" (isolado)
+-- LocalScript em StarterPlayer > StarterPlayerScripts
+-- Requer executor (Drawing, getrawmetatable/hookfunction, setclipboard)
+-- =========================================================
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local TeleportService = game:GetService("TeleportService")
+local VirtualUser = game:GetService("VirtualUser")
+local Stats = game:GetService("Stats")
+local Lighting = game:GetService("Lighting")
+
+local NOME = "NovaCLI"
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local function cam()
+	return workspace.CurrentCamera
+end
+while not cam() do
+	workspace:GetPropertyChangedSignal("CurrentCamera"):Wait()
+end
+
+-- ===== Configuração =====
+local cfg = {
+	ESP = false, AimbotMode = "None", FOV = false,
+	FOVSize = 100, FOVPos = 0, SafeTeam = false,
+	LEDActive = false, LEDSpeed = 1,
+	TargetPart = "Head",
+	Transp = false,
+	R = 0, G = 0, B = 0,
+	Spin = false,
+	NpcESP = false, NpcAimbotMode = "None", NpcFOV = false,
+	NpcTarget = "Head", NpcDist = 500,
+	CarESP = false, CarDist = 1000,
+	SpeedOn = false, Speed = 50,
+	TpDist = 9,
+	AntiKick = true, AntiAFK = true, AutoReconnect = true,
+	AntiScreenshot = true, AntiDetector = true,
+	Stealth = false, God = false, MaxProt = true,
+	_antiKickHooked = false, _rejoining = false,
+	-- módulo de teste (chapéu)
+	ChapeuAtivo = false, ChCaixa = true, ChVida = true, ChNome = true,
+	ChChapeu = true, ChParticulas = true, ChSombra = true, ChDist = 500,
+}
+
+-- ===== Paleta =====
+local VERDE = Color3.fromRGB(0, 255, 150)
+local CIANO = Color3.fromRGB(0, 220, 255)
+local ROXO = Color3.fromRGB(170, 100, 255)
+local ROSA = Color3.fromRGB(255, 50, 120)
+local AMARELO = Color3.fromRGB(255, 210, 80)
+local FUNDO = Color3.fromRGB(5, 10, 14)
+local PAINEL = Color3.fromRGB(12, 20, 24)
+local PAINEL_ON = Color3.fromRGB(0, 40, 26)
+local APAGADO = Color3.fromRGB(90, 130, 115)
+local LARG, ALT = 600, 420
+local BASE_R, BASE_G, BASE_B = 0, 255, 70
+
+-- ===== Auxiliares =====
+local function criar(classe, props, pai)
+	local obj = Instance.new(classe)
+	for k, v in pairs(props) do obj[k] = v end
+	obj.Parent = pai
+	return obj
+end
+
+local function canto(pai, r)
+	criar("UICorner", { CornerRadius = UDim.new(0, r or 8) }, pai)
+end
+
+local function borda(pai, cor, esp, transp)
+	return criar("UIStroke", {
+		Color = cor, Thickness = esp, Transparency = transp or 0,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	}, pai)
+end
+
+local function texto(pai, txt, pos, tam, cor, tamanho, extra)
+	local l = criar("TextLabel", {
+		BackgroundTransparency = 1, Text = txt, Position = pos, Size = tam,
+		TextColor3 = cor, TextSize = tamanho, Font = Enum.Font.Code,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, pai)
+	for k, v in pairs(extra or {}) do l[k] = v end
+	return l
+end
+
+local function botao(pai, txt, pos, tam, tamanho)
+	local b = criar("TextButton", {
+		Text = txt, Position = pos, Size = tam, BackgroundColor3 = PAINEL,
+		AutoButtonColor = false, Font = Enum.Font.Code, TextSize = tamanho or 12,
+		TextColor3 = APAGADO,
+	}, pai)
+	canto(b, 6)
+	return b
+end
+
+local SIMBOLOS = "01{}[]<>/\\;=+*#$%&?!ABCDEF"
+local function simbolo()
+	local i = math.random(#SIMBOLOS)
+	return SIMBOLOS:sub(i, i)
+end
+
+local function coluna()
+	local t = {}
+	for i = 1, 12 do t[i] = simbolo() end
+	return table.concat(t, "\n")
+end
+
+local function corReal()
+	return Color3.fromRGB(
+		math.max(0, BASE_R - cfg.R),
+		math.max(0, BASE_G - cfg.G),
+		math.max(0, BASE_B - cfg.B)
+	)
+end
+
+-- ===== Janela =====
+local antigo = playerGui:FindFirstChild("LauncherCLI")
+if antigo then antigo:Destroy() end
+
+local gui = criar("ScreenGui", {
+	Name = "LauncherCLI", ResetOnSpawn = false, IgnoreGuiInset = true,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 50,
+}, playerGui)
+
+local janela = criar("Frame", {
+	AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.55),
+	Size = UDim2.fromOffset(LARG, ALT), BackgroundColor3 = FUNDO,
+	BackgroundTransparency = 0.05, ClipsDescendants = true, Visible = false, Active = true,
+}, gui)
+canto(janela, 8)
+
+local contorno = borda(janela, Color3.new(1, 1, 1), 2)
+criar("UIGradient", {
+	Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, VERDE),
+		ColorSequenceKeypoint.new(0.5, CIANO),
+		ColorSequenceKeypoint.new(1, ROXO),
+	}),
+}, contorno)
+
+local function escalaIdeal()
+	local v = cam().ViewportSize
+	return math.min(1.25, v.X * 0.9 / LARG, v.Y * 0.85 / ALT)
+end
+local escala = criar("UIScale", { Scale = escalaIdeal() }, janela)
+
+local chuva = {}
+for i = 1, 17 do
+	local x, y = 6 + (i - 1) * ((LARG - 20) / 16), math.random(-180, 320)
+	local label = texto(janela, coluna(), UDim2.fromOffset(x, y), UDim2.fromOffset(14, 160),
+		VERDE, 12, { TextTransparency = 0.88, ZIndex = 0 })
+	chuva[i] = { label = label, x = x, y = y, vel = math.random(15, 45) }
+end
+
+local scan = criar("Frame", {
+	Size = UDim2.new(1, 0, 0, 2), BackgroundColor3 = VERDE,
+	BackgroundTransparency = 0.78, BorderSizePixel = 0, ZIndex = 6,
+}, janela)
+TweenService:Create(scan, TweenInfo.new(5, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut, -1),
+	{ Position = UDim2.fromOffset(0, ALT) }):Play()
+
+-- ===== Barra de título =====
+local barra = criar("Frame", {
+	Size = UDim2.new(1, 0, 0, 42), BackgroundColor3 = PAINEL,
+	BackgroundTransparency = 0.15, BorderSizePixel = 0, Active = true,
+}, janela)
+
+local TITULO = "> " .. NOME
+local DESVIO = { -2, 2, 0 }
+local camadas = {}
+for i, cor in ipairs({ ROSA, CIANO, VERDE }) do
+	camadas[i] = texto(barra, TITULO, UDim2.fromOffset(14 + DESVIO[i], 0),
+		UDim2.new(0, 220, 1, 0), cor, 20, { ZIndex = i })
+end
+
+local status = texto(barra, "FPS -- | 00:00:00", UDim2.new(1, -220, 0, 0), UDim2.new(0, 150, 1, 0),
+	APAGADO, 12, { TextXAlignment = Enum.TextXAlignment.Right })
+
+local minimizar = botao(barra, "_", UDim2.new(1, -40, 0, 6), UDim2.fromOffset(30, 30), 16)
+borda(minimizar, VERDE, 1, 0.5)
+local icone = botao(gui, ">_", UDim2.new(0.5, -24, 0, 50), UDim2.fromOffset(48, 48), 16)
+borda(icone, CIANO, 2)
+icone.Visible = false
+
+minimizar.Activated:Connect(function()
+	janela.Visible, icone.Visible = false, true
+end)
+icone.Activated:Connect(function()
+	janela.Visible, icone.Visible = true, false
+end)
+
+-- ===== Abas =====
+local barraAbas = criar("Frame", {
+	Position = UDim2.fromOffset(8, 48), Size = UDim2.new(1, -16, 0, 26),
+	BackgroundTransparency = 1,
+}, janela)
+criar("UIListLayout", {
+	FillDirection = Enum.FillDirection.Horizontal,
+	Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder,
+}, barraAbas)
+
+local area = criar("Frame", {
+	Position = UDim2.fromOffset(8, 82), Size = UDim2.new(0, 340, 1, -128),
+	BackgroundTransparency = 1,
+}, janela)
+
+local paginas, abas = {}, {}
+
+local function criarPagina(chave)
+	local p = criar("ScrollingFrame", {
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0,
+		ScrollBarThickness = 2, ScrollBarImageColor3 = VERDE,
+		CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollingDirection = Enum.ScrollingDirection.Y, Visible = false, Active = true,
+	}, area)
+	criar("UIListLayout", {
+		Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder,
+	}, p)
+	paginas[chave] = p
+	return p
+end
+
+local ordemAba = 0
+local function abrirAba(chave)
+	for k, p in pairs(paginas) do p.Visible = (k == chave) end
+	for k, dados in pairs(abas) do
+		local ativo = (k == chave)
+		dados.btn.TextColor3 = ativo and VERDE or APAGADO
+		dados.traco.Color = ativo and VERDE or APAGADO
+		dados.traco.Transparency = ativo and 0.2 or 0.85
+		dados.btn.BackgroundColor3 = ativo and PAINEL_ON or PAINEL
+	end
+end
+
+local function addAba(chave, rotulo)
+	ordemAba += 1
+	local b = botao(barraAbas, rotulo, UDim2.new(), UDim2.fromOffset(104, 26), 11)
+	b.LayoutOrder = ordemAba
+	local traco = borda(b, APAGADO, 1, 0.85)
+	abas[chave] = { btn = b, traco = traco }
+	local p = criarPagina(chave)
+	b.Activated:Connect(function() abrirAba(chave) end)
+	return p
+end
+
+local pVis = addAba("vis", "VISUAL")
+local pBot = addAba("bot", "BOT")
+local pExt = addAba("ext", "EXTRAS")
+local pAju = addAba("aju", "AJUSTES")
+local pFun = addAba("fun", "FUNÇÕES")
+
+-- ===== Console =====
+local painel = criar("Frame", {
+	Position = UDim2.fromOffset(356, 82), Size = UDim2.new(1, -364, 1, -128),
+	BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.35,
+}, janela)
+canto(painel, 8)
+borda(painel, VERDE, 1, 0.78)
+
+local console = criar("ScrollingFrame", {
+	Position = UDim2.fromOffset(8, 8), Size = UDim2.new(1, -16, 1, -50),
+	BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 2,
+	ScrollBarImageColor3 = VERDE, CanvasSize = UDim2.new(),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y,
+}, painel)
+criar("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, console)
+
+local linhas, ordem, filaLog, digitando = {}, 0, {}, false
+
+local function log(msg, cor)
+	table.insert(filaLog, { msg, cor })
+	if digitando then return end
+	digitando = true
+	task.spawn(function()
+		while #filaLog > 0 do
+			local item = table.remove(filaLog, 1)
+			local txt = item[1]
+			ordem += 1
+			local l = texto(console, txt, UDim2.new(), UDim2.new(1, -6, 0, 0), item[2], 12, {
+				AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true,
+				LayoutOrder = ordem, MaxVisibleGraphemes = 0,
+			})
+			table.insert(linhas, l)
+			if #linhas > 60 then table.remove(linhas, 1):Destroy() end
+			local n = utf8.len(txt) or #txt
+			for i = 1, n do
+				l.MaxVisibleGraphemes = i
+				task.wait(0.006)
+			end
+			l.MaxVisibleGraphemes = -1
+			RunService.Heartbeat:Wait()
+			console.CanvasPosition = Vector2.new(0, console.AbsoluteCanvasSize.Y)
+		end
+		digitando = false
+	end)
+end
+
+local entrada = criar("TextBox", {
+	Position = UDim2.new(0, 8, 1, -38), Size = UDim2.new(1, -16, 0, 28),
+	BackgroundColor3 = PAINEL, Text = "", PlaceholderText = "> digite 'help'",
+	PlaceholderColor3 = APAGADO, TextColor3 = VERDE, Font = Enum.Font.Code,
+	TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false,
+}, painel)
+canto(entrada, 6)
+borda(entrada, VERDE, 1, 0.7)
+criar("UIPadding", { PaddingLeft = UDim.new(0, 10) }, entrada)
+
+-- ===== FOV =====
+local fovFrame = criar("Frame", {
+	AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1,
+	Size = UDim2.fromOffset(200, 200), Visible = false, ZIndex = 40,
+}, gui)
+criar("UICorner", { CornerRadius = UDim.new(1, 0) }, fovFrame)
+local fovStroke = borda(fovFrame, VERDE, 1.5, 0.3)
+
+local COL_VIS = Color3.fromRGB(0, 255, 150)
+local COL_HID = Color3.fromRGB(0, 0, 0)
+local COL_OUT_HID = Color3.fromRGB(45, 45, 45)
+local temDrawing = (type(Drawing) == "table" and Drawing.new ~= nil)
+
+-- ===== ESP PRINCIPAL =====
+local tracers, highlights = {}, {}
+
+local function criarTracer()
+	if not temDrawing then return nil end
+	local ok, l = pcall(function()
+		local line = Drawing.new("Line")
+		line.Thickness = 1.5
+		line.Transparency = 1
+		line.Visible = false
+		return line
+	end)
+	return ok and l or nil
+end
+
+local function getPrecisePart(char, parte)
+	if parte == "Head" then return char:FindFirstChild("Head")
+	elseif parte == "Torso" then return char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")
+	elseif parte == "RightArm" then return char:FindFirstChild("RightUpperArm") or char:FindFirstChild("Right Arm")
+	elseif parte == "LeftArm" then return char:FindFirstChild("LeftUpperArm") or char:FindFirstChild("Left Arm")
+	elseif parte == "Legs" then return char:FindFirstChild("RightUpperLeg") or char:FindFirstChild("Right Leg") end
+	return nil
+end
+
+local function limparESP(alvo)
+	local line = tracers[alvo]
+	if line then line.Visible = false end
+	local hl = highlights[alvo]
+	if hl then pcall(function() hl:Destroy() end) highlights[alvo] = nil end
+end
+
+local function atualizarESP(alvo)
+	local char = alvo.Character
+	local line = tracers[alvo]
+	if not line and temDrawing then
+		line = criarTracer()
+		tracers[alvo] = line
+	end
+	if not cfg.ESP then
+		if line then line.Visible = false end
+		return
+	end
+	local c = cam()
+	if not (char and char:FindFirstChild("HumanoidRootPart") and c) then
+		limparESP(alvo)
+		return
+	end
+	local hum = char:FindFirstChild("Humanoid")
+	if not (hum and hum.Health > 0) then
+		limparESP(alvo)
+		return
+	end
+	if cfg.SafeTeam and alvo.Team == player.Team then
+		limparESP(alvo)
+		return
+	end
+
+	local root = char.HumanoidRootPart
+	local pos, onScreen = c:WorldToViewportPoint(root.Position)
+	local naFrente = c.CFrame:PointToObjectSpace(root.Position).Z < 0
+	local visivel = onScreen and naFrente
+
+	local hl = highlights[alvo]
+	if not hl then
+		hl = criar("Highlight", { Name = "NovaHL" }, char)
+		highlights[alvo] = hl
+	end
+	hl.FillColor = visivel and COL_VIS or COL_HID
+	hl.OutlineColor = visivel and Color3.new(1, 1, 1) or COL_OUT_HID
+	hl.Enabled = true
+
+	if line then
+		if naFrente then
+			line.From = Vector2.new(c.ViewportSize.X / 2, c.ViewportSize.Y)
+			line.To = Vector2.new(pos.X, pos.Y)
+			line.Color = visivel and COL_VIS or COL_HID
+			line.Visible = true
+		else
+			line.Visible = false
+		end
+	end
+end
+
+-- =========================================================
+-- ===== MÓDULO DE TESTE: ESP "CHAPÉU" (isolado) ===========
+-- =========================================================
+local CH = {
+	Radius = 0.8, Height = 1.3, Segments = 20, Speed = 0.35, OffsetY = 0.25,
+	Transparency = 0.25,
+	ParticleCount = 14, ParticleSpeed = 1.6, ParticleRiseSpeed = 0.9,
+	ParticleRadius = 3.0, ParticleRimCount = 10,
+	ShadowStrength = 0.5, ShadowOffsetX = 1, ShadowOffsetY = 3,
+	TextSize = 14, LightingRate = 0.4,
+	BoxColor = Color3.new(1, 1, 1), NameColor = Color3.new(1, 1, 1),
+}
+
+local Camera = cam()
+local objetosCh, cacheLuz = {}, {}
+local paramsRaio = RaycastParams.new()
+paramsRaio.FilterType = Enum.RaycastFilterType.Exclude
+local conexaoCh, conexaoEntradaCh, conexaoSaidaCh
+
+local function novoDrawing(classe, props)
+	local obj = Drawing.new(classe)
+	for k, v in pairs(props) do obj[k] = v end
+	return obj
+end
+
+local function fatorLuz(alvo, char, cabeca, agora)
+	local cache = cacheLuz[alvo]
+	if cache and (agora - cache.tempo) < CH.LightingRate then
+		return cache.fator, cache.coberto
+	end
+	local hora = Lighting.ClockTime
+	local fatorDia = 0
+	if hora >= 5 and hora <= 19 then
+		fatorDia = math.sin((hora - 5) / 14 * math.pi)
+	end
+	paramsRaio.FilterDescendantsInstances = { char }
+	local resultado = workspace:Raycast(cabeca.Position + Vector3.new(0, 10, 0), Vector3.new(0, 300, 0), paramsRaio)
+	local coberto = resultado ~= nil
+	local ceuVis = (coberto and 0.25 or 1) * fatorDia
+	local fator = math.clamp(fatorDia * 0.6 + ceuVis * 0.4, 0.25, 1)
+	cacheLuz[alvo] = { fator = fator, coberto = coberto, tempo = agora }
+	return fator, coberto
+end
+
+local function criarChapeu(alvo)
+	if alvo == player or objetosCh[alvo] then return end
+	local esp = {}
+
+	esp.BoxOutline = novoDrawing("Square", { Visible = false, Filled = false, Thickness = 3, Color = Color3.new(0, 0, 0) })
+	esp.Box = novoDrawing("Square", { Visible = false, Filled = false, Thickness = 1, Color = CH.BoxColor })
+	esp.HealthBg = novoDrawing("Square", { Visible = false, Filled = true, Color = Color3.new(0, 0, 0), Thickness = 1 })
+	esp.HealthBar = novoDrawing("Square", { Visible = false, Filled = true, Thickness = 1 })
+	esp.Name = novoDrawing("Text", { Visible = false, Center = true, Outline = true, Size = CH.TextSize, Color = CH.NameColor, Font = 2 })
+
+	esp.ShadowBase = novoDrawing("Square", {
+		Visible = false, Filled = true, Thickness = 1,
+		Color = Color3.new(0, 0, 0), Transparency = 0.6,
+	})
+	esp.ShadowTriangles = {}
+	for i = 1, CH.Segments do
+		esp.ShadowTriangles[i] = novoDrawing("Triangle", {
+			Visible = false, Filled = true, Thickness = 1,
+			Transparency = 0.6, Color = Color3.new(0, 0, 0),
+		})
+	end
+	esp.HatTriangles = {}
+	for i = 1, CH.Segments do
+		esp.HatTriangles[i] = novoDrawing("Triangle", {
+			Visible = false, Filled = true, Thickness = 1,
+			Transparency = CH.Transparency,
+		})
+	end
+	esp.HatRim = {}
+	for i = 1, CH.Segments do
+		esp.HatRim[i] = novoDrawing("Line", { Visible = false, Thickness = 2, Transparency = 0.9 })
+	end
+	esp.TipGlow = novoDrawing("Circle", {
+		Visible = false, Filled = true, Thickness = 1,
+		Color = Color3.new(1, 1, 1), Transparency = 0.4, Radius = 3,
+	})
+	esp.Particles, esp.ParticleHalos = {}, {}
+	local total = CH.ParticleCount + CH.ParticleRimCount
+	for i = 1, total do
+		esp.ParticleHalos[i] = novoDrawing("Circle", {
+			Visible = false, Filled = true, Thickness = 1,
+			Transparency = 0.7, Radius = CH.ParticleRadius * 1.8,
+			Color = Color3.new(1, 1, 1),
+		})
+		esp.Particles[i] = novoDrawing("Circle", {
+			Visible = false, Filled = true, Thickness = 1,
+			Transparency = 0.3, Radius = CH.ParticleRadius,
+			Color = Color3.new(1, 1, 1),
+		})
+	end
+	objetosCh[alvo] = esp
+end
+
+local function esconderChapeu(esp)
+	esp.ShadowBase.Visible = false
+	esp.TipGlow.Visible = false
+	for i = 1, CH.Segments do
+		esp.HatTriangles[i].Visible = false
+		esp.HatRim[i].Visible = false
+		esp.ShadowTriangles[i].Visible = false
+	end
+	for i = 1, #esp.Particles do
+		esp.Particles[i].Visible = false
+		esp.ParticleHalos[i].Visible = false
+	end
+end
+
+local function definirVisivel(esp, estado)
+	esp.BoxOutline.Visible = estado
+	esp.Box.Visible = estado
+	esp.HealthBg.Visible = estado
+	esp.HealthBar.Visible = estado
+	esp.Name.Visible = estado
+	if not estado then esconderChapeu(esp) end
+end
+
+local function removerChapeu(alvo)
+	local esp = objetosCh[alvo]
+	if not esp then return end
+	esp.BoxOutline:Remove()
+	esp.Box:Remove()
+	esp.HealthBg:Remove()
+	esp.HealthBar:Remove()
+	esp.Name:Remove()
+	esp.ShadowBase:Remove()
+	esp.TipGlow:Remove()
+	for i = 1, CH.Segments do
+		esp.HatTriangles[i]:Remove()
+		esp.HatRim[i]:Remove()
+		esp.ShadowTriangles[i]:Remove()
+	end
+	for i = 1, #esp.Particles do
+		esp.Particles[i]:Remove()
+		esp.ParticleHalos[i]:Remove()
+	end
+	objetosCh[alvo] = nil
+	cacheLuz[alvo] = nil
+end
+
+local function limitesChar(char)
+	local cf, size = char:GetBoundingBox()
+	local half = size * 0.5
+	local minX, minY = math.huge, math.huge
+	local maxX, maxY = -math.huge, -math.huge
+	local algum = false
+	for x = -1, 1, 2 do
+		for y = -1, 1, 2 do
+			for z = -1, 1, 2 do
+				local mundo = cf:PointToWorldSpace(Vector3.new(half.X * x, half.Y * y, half.Z * z))
+				local tela, naTela = Camera:WorldToViewportPoint(mundo)
+				if tela.Z > 0 then
+					if naTela then algum = true end
+					if tela.X < minX then minX = tela.X end
+					if tela.Y < minY then minY = tela.Y end
+					if tela.X > maxX then maxX = tela.X end
+					if tela.Y > maxY then maxY = tela.Y end
+				end
+			end
+		end
+	end
+	if not algum or minX == math.huge then return nil end
+	return minX, minY, maxX, maxY
+end
+
+local function loopChapeu()
+	Camera = cam()
+	if not Camera then return end
+	local agora = tick()
+	local matizBase = (agora * CH.Speed) % 1
+
+	for alvo, esp in pairs(objetosCh) do
+		local char = alvo.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		local cabeca = char and char:FindFirstChild("Head")
+
+		if not (char and hum and root and cabeca and hum.Health > 0) then
+			definirVisivel(esp, false)
+			continue
+		end
+		if (Camera.CFrame.Position - root.Position).Magnitude > cfg.ChDist then
+			definirVisivel(esp, false)
+			continue
+		end
+
+		local minX, minY, maxX, maxY = limitesChar(char)
+		if not minX then
+			definirVisivel(esp, false)
+			continue
+		end
+		local largura = maxX - minX
+		local altura = maxY - minY
+		if largura < 2 or altura < 2 then
+			definirVisivel(esp, false)
+			continue
+		end
+
+		if cfg.ChCaixa then
+			esp.BoxOutline.Position = Vector2.new(minX, minY)
+			esp.BoxOutline.Size = Vector2.new(largura, altura)
+			esp.BoxOutline.Visible = true
+			esp.Box.Position = Vector2.new(minX, minY)
+			esp.Box.Size = Vector2.new(largura, altura)
+			esp.Box.Color = CH.BoxColor
+			esp.Box.Visible = true
+		else
+			esp.BoxOutline.Visible = false
+			esp.Box.Visible = false
+		end
+
+		if cfg.ChVida then
+			local pct = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+			local barraLarg = 3
+			local barraX = minX - barraLarg - 4
+			local preenchido = altura * pct
+			esp.HealthBg.Position = Vector2.new(barraX - 1, minY - 1)
+			esp.HealthBg.Size = Vector2.new(barraLarg + 2, altura + 2)
+			esp.HealthBg.Visible = true
+			esp.HealthBar.Position = Vector2.new(barraX, maxY - preenchido)
+			esp.HealthBar.Size = Vector2.new(barraLarg, preenchido)
+			esp.HealthBar.Color = Color3.fromHSV(pct * 0.33, 1, 1)
+			esp.HealthBar.Visible = true
+		else
+			esp.HealthBg.Visible = false
+			esp.HealthBar.Visible = false
+		end
+
+		if cfg.ChNome then
+			esp.Name.Text = alvo.DisplayName ~= "" and alvo.DisplayName or alvo.Name
+			esp.Name.Position = Vector2.new(minX + largura * 0.5, minY - CH.TextSize - 4)
+			esp.Name.Visible = true
+		else
+			esp.Name.Visible = false
+		end
+
+		if cfg.ChChapeu then
+			local largCabeca = math.max(cabeca.Size.X, cabeca.Size.Z)
+			if largCabeca < 0.1 then
+				esconderChapeu(esp)
+				continue
+			end
+
+			local raio = largCabeca * CH.Radius
+			local alturaChapeu = cabeca.Size.Y * CH.Height
+			local baseCF = cabeca.CFrame * CFrame.new(0, cabeca.Size.Y * 0.5 + CH.OffsetY, 0)
+			local base = baseCF.Position
+			local pontaMundo = (baseCF * CFrame.new(0, alturaChapeu, 0)).Position
+			local pontaTela, pontaVisivel = Camera:WorldToViewportPoint(pontaMundo)
+
+			if pontaTela.Z > 0 and pontaVisivel then
+				local ponta2D = Vector2.new(pontaTela.X, pontaTela.Y)
+				local anel, anelOk = {}, true
+				for i = 1, CH.Segments do
+					local ang = (i / CH.Segments) * math.pi * 2
+					local off = Vector3.new(math.cos(ang) * raio, 0, math.sin(ang) * raio)
+					local mundo = base + baseCF:VectorToWorldSpace(off)
+					local sp = Camera:WorldToViewportPoint(mundo)
+					if sp.Z <= 0 then anelOk = false break end
+					anel[i] = Vector2.new(sp.X, sp.Y)
+				end
+
+				if anelOk then
+					local fator, coberto = fatorLuz(alvo, char, cabeca, agora)
+					local forcaSombra = CH.ShadowStrength * fator
+					local escalaSombra = coberto and 0.4 or 1
+					local desloc = Vector2.new(CH.ShadowOffsetX * escalaSombra, CH.ShadowOffsetY * escalaSombra)
+
+					for i = 1, CH.Segments do
+						local prox = (i % CH.Segments) + 1
+						if cfg.ChSombra then
+							local sh = esp.ShadowTriangles[i]
+							sh.PointA = ponta2D + desloc
+							sh.PointB = anel[i] + desloc
+							sh.PointC = anel[prox] + desloc
+							sh.Color = Color3.new(0, 0, 0)
+							sh.Transparency = 1 - forcaSombra * 0.55
+							sh.Visible = true
+						else
+							esp.ShadowTriangles[i].Visible = false
+						end
+					end
+
+					for i = 1, CH.Segments do
+						local prox = (i % CH.Segments) + 1
+						local matiz = (matizBase + (i / CH.Segments)) % 1
+						local cor = Color3.fromHSV(matiz, 0.9, 1)
+
+						local tri = esp.HatTriangles[i]
+						tri.PointA = ponta2D
+						tri.PointB = anel[i]
+						tri.PointC = anel[prox]
+						tri.Color = cor
+						tri.Transparency = CH.Transparency
+						tri.Visible = true
+
+						local rim = esp.HatRim[i]
+						rim.From = anel[i]
+						rim.To = anel[prox]
+						rim.Color = cor
+						rim.Visible = true
+					end
+
+					if cfg.ChSombra then
+						local minRx, maxRx = math.huge, -math.huge
+						local minRy, maxRy = math.huge, -math.huge
+						for _, p in ipairs(anel) do
+							if p.X < minRx then minRx = p.X end
+							if p.X > maxRx then maxRx = p.X end
+							if p.Y < minRy then minRy = p.Y end
+							if p.Y > maxRy then maxRy = p.Y end
+						end
+						local largBase = maxRx - minRx
+						local cx = (minRx + maxRx) * 0.5
+						local cy = (minRy + maxRy) * 0.5
+						esp.ShadowBase.Position = Vector2.new(cx - largBase * 0.5, cy - 1)
+						esp.ShadowBase.Size = Vector2.new(largBase, 2.5)
+						esp.ShadowBase.Color = Color3.new(0, 0, 0)
+						esp.ShadowBase.Transparency = 1 - forcaSombra * 0.5
+						esp.ShadowBase.Visible = true
+					else
+						esp.ShadowBase.Visible = false
+					end
+
+					esp.TipGlow.Position = ponta2D
+					esp.TipGlow.Transparency = 0.35 + math.sin(agora * 3) * 0.15
+					esp.TipGlow.Radius = 3
+					esp.TipGlow.Visible = true
+
+					if cfg.ChParticulas then
+						local total = #esp.Particles
+						for i = 1, total do
+							local p = esp.Particles[i]
+							local halo = esp.ParticleHalos[i]
+							local daBorda = i > CH.ParticleCount
+							local idx, count
+							if daBorda then
+								idx = i - CH.ParticleCount
+								count = CH.ParticleRimCount
+							else
+								idx = i
+								count = CH.ParticleCount
+							end
+							local fase = idx / count
+							local ang = (agora * CH.ParticleSpeed + fase * math.pi * 2) % (math.pi * 2)
+							local subida = (agora * CH.ParticleRiseSpeed + fase * 3) % 1
+							local espiral = fase * math.pi * 2
+							local off
+							if daBorda then
+								off = Vector3.new(
+									math.cos(ang) * raio * 1.15,
+									math.sin(ang * 2 + espiral) * alturaChapeu * 0.15 + alturaChapeu * 0.05,
+									math.sin(ang) * raio * 1.15
+								)
+							else
+								off = Vector3.new(
+									math.cos(ang + espiral) * raio * (0.35 + subida * 0.55),
+									subida * alturaChapeu * 1.35,
+									math.sin(ang + espiral) * raio * (0.35 + subida * 0.55)
+								)
+							end
+							local mundo = base + baseCF:VectorToWorldSpace(off)
+							local sp, naTela = Camera:WorldToViewportPoint(mundo)
+							if sp.Z > 0 and naTela then
+								local matiz = (matizBase + fase) % 1
+								local cor = Color3.fromHSV(matiz, 0.8, 1)
+								local tela = Vector2.new(sp.X, sp.Y)
+								halo.Position = tela
+								halo.Color = cor
+								halo.Transparency = 0.55 + subida * 0.35
+								halo.Radius = math.max(1, (CH.ParticleRadius * 1.9) * (1 - subida * 0.55))
+								halo.Visible = true
+								p.Position = tela
+								p.Color = cor
+								p.Transparency = 0.15 + subida * 0.6
+								p.Radius = math.max(0.6, CH.ParticleRadius * (1 - subida * 0.65))
+								p.Visible = true
+							else
+								p.Visible = false
+								halo.Visible = false
+							end
+						end
+					else
+						for i = 1, #esp.Particles do
+							esp.Particles[i].Visible = false
+							esp.ParticleHalos[i].Visible = false
+						end
+					end
+				else
+					esconderChapeu(esp)
+				end
+			else
+				esconderChapeu(esp)
+			end
+		else
+			esconderChapeu(esp)
+		end
+	end
+end
+
+local function iniciarChapeu()
+	if not temDrawing then
+		log("[x] esp teste precisa de Drawing", ROSA)
+		cfg.ChapeuAtivo = false
+		return
+	end
+	if conexaoCh then return end
+	Camera = cam()
+	for _, alvo in ipairs(Players:GetPlayers()) do pcall(criarChapeu, alvo) end
+	conexaoEntradaCh = Players.PlayerAdded:Connect(function(alvo) pcall(criarChapeu, alvo) end)
+	conexaoSaidaCh = Players.PlayerRemoving:Connect(function(alvo) pcall(removerChapeu, alvo) end)
+	conexaoCh = RunService.RenderStepped:Connect(loopChapeu)
+	log("[!] esp teste ligado — o esp principal continua ativo", AMARELO)
+end
+
+local function pararChapeu()
+	if conexaoCh then conexaoCh:Disconnect() conexaoCh = nil end
+	if conexaoEntradaCh then conexaoEntradaCh:Disconnect() conexaoEntradaCh = nil end
+	if conexaoSaidaCh then conexaoSaidaCh:Disconnect() conexaoSaidaCh = nil end
+	for alvo in pairs(objetosCh) do pcall(removerChapeu, alvo) end
+	table.clear(cacheLuz)
+	log("[!] esp teste desligado", APAGADO)
+end
+
+-- ===== NPC ESP =====
+local npcESP = {}
+
+local function npcRoot(model)
+	return model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
+end
+
+local function isNPC(model)
+	if not model:IsA("Model") then return false end
+	if model == player.Character then return false end
+	if not model:FindFirstChildOfClass("Humanoid") then return false end
+	if Players:GetPlayerFromCharacter(model) then return false end
+	return true
+end
+
+local function limparNpcESP()
+	for model, dados in pairs(npcESP) do
+		pcall(function()
+			if dados.hl then dados.hl:Destroy() end
+			if dados.bb then dados.bb:Destroy() end
+		end)
+		npcESP[model] = nil
+	end
+end
+
+local function trackNpc(model)
+	local root = npcRoot(model)
+	if not root then return end
+	local hl = criar("Highlight", {
+		Name = "NovaNpcHL", FillColor = COL_VIS, OutlineColor = Color3.new(1, 1, 1),
+		FillTransparency = 0.5, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+	}, model)
+	local bb = criar("BillboardGui", {
+		Name = "NovaNpcBB", Size = UDim2.fromOffset(150, 26),
+		StudsOffsetWorldSpace = Vector3.new(0, 3, 0), AlwaysOnTop = true, MaxDistance = 3000,
+	}, root)
+	local lbl = criar("TextLabel", {
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+		Text = "[BOT] " .. model.Name, TextColor3 = COL_VIS,
+		Font = Enum.Font.Code, TextSize = 12, TextStrokeTransparency = 0.3,
+	}, bb)
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	if hum then
+		hum.Died:Connect(function()
+			pcall(function() hl:Destroy() bb:Destroy() end)
+			npcESP[model] = nil
+		end)
+	end
+	npcESP[model] = { hl = hl, bb = bb, lbl = lbl, root = root }
+end
+
+local function scanNpcs()
+	local char = player.Character
+	local origin = (char and char:FindFirstChild("HumanoidRootPart")) and char.HumanoidRootPart.Position or cam().CFrame.Position
+	local maxD = cfg.NpcDist * 1.6
+	local count = 0
+	for _, inst in ipairs(workspace:GetDescendants()) do
+		if inst:IsA("Model") and not npcESP[inst] and isNPC(inst) then
+			local root = npcRoot(inst)
+			if root and (root.Position - origin).Magnitude <= maxD then
+				pcall(trackNpc, inst)
+				count += 1
+				if count >= 80 then break end
+			end
+		end
+	end
+end
+
+-- ===== ESP DE CARROS =====
+local carESP = {}
+local CAR_KEYWORDS = {
+	"car", "veiculo", "veículo", "vehicle", "truck", "caminh", "bike", "moto",
+	"bus", "onibus", "ônibus", "jeep", "suv", "taxi", "táxi", "kart", "boat",
+	"barco", "plane", "aviao", "avião", "heli", "tank", "van", "pickup",
+}
+
+local function nameIsCar(inst)
+	local n = inst.Name:lower()
+	for _, k in ipairs(CAR_KEYWORDS) do
+		if n:find(k, 1, true) then return true end
+	end
+	return false
+end
+
+local function isVehicle(inst)
+	if inst:IsA("Model") then
+		if nameIsCar(inst) then return true end
+		if inst:FindFirstChildWhichIsA("VehicleSeat", true) then return true end
+		if inst:FindFirstChildWhichIsA("HingeConstraint", true) and inst.PrimaryPart then return true end
+		return false
+	elseif inst:IsA("BasePart") then
+		return nameIsCar(inst)
+	end
+	return false
+end
+
+local function carRoot(inst)
+	if inst:IsA("BasePart") then return inst end
+	return inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart")
+end
+
+local function limparCarESP()
+	for inst, dados in pairs(carESP) do
+		pcall(function()
+			if dados.hl then dados.hl:Destroy() end
+			if dados.bb then dados.bb:Destroy() end
+		end)
+		carESP[inst] = nil
+	end
+end
+
+local function trackCar(inst)
+	local root = carRoot(inst)
+	if not root then return end
+	local hl = criar("Highlight", {
+		Name = "NovaCarHL", FillColor = COL_VIS, OutlineColor = Color3.new(1, 1, 1),
+		FillTransparency = 0.55, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+	}, inst)
+	local bb = criar("BillboardGui", {
+		Name = "NovaCarBB", Size = UDim2.fromOffset(140, 26),
+		StudsOffsetWorldSpace = Vector3.new(0, 3, 0), AlwaysOnTop = true, MaxDistance = 5000,
+	}, root)
+	local lbl = criar("TextLabel", {
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+		Text = inst.Name, TextColor3 = COL_VIS, Font = Enum.Font.Code,
+		TextSize = 12, TextStrokeTransparency = 0.3,
+	}, bb)
+	carESP[inst] = { hl = hl, bb = bb, lbl = lbl, root = root }
+end
+
+local function scanCars()
+	local char = player.Character
+	local origin = (char and char:FindFirstChild("HumanoidRootPart")) and char.HumanoidRootPart.Position or cam().CFrame.Position
+	local maxD = cfg.CarDist * 1.6
+	local achados, count = {}, 0
+	for _, inst in ipairs(workspace:GetDescendants()) do
+		if inst:IsA("Model") and isVehicle(inst) then
+			local root = carRoot(inst)
+			if root and (root.Position - origin).Magnitude <= maxD then
+				achados[inst] = true
+				count += 1
+				if count >= 150 then break end
+			end
+		end
+	end
+	for _, inst in ipairs(workspace:GetDescendants()) do
+		if inst:IsA("BasePart") and isVehicle(inst) then
+			local coberto = false
+			local a = inst.Parent
+			while a and a ~= workspace do
+				if achados[a] then coberto = true break end
+				a = a.Parent
+			end
+			if not coberto and (inst.Position - origin).Magnitude <= maxD then
+				achados[inst] = true
+			end
+		end
+	end
+	for inst in pairs(achados) do
+		if not carESP[inst] then pcall(trackCar, inst) end
+	end
+end
+
+-- ===== Giro / velocidade =====
+local conexaoGiro
+local function iniciarGiro()
+	if conexaoGiro then conexaoGiro:Disconnect() end
+	conexaoGiro = RunService.RenderStepped:Connect(function()
+		local char = player.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if cfg.Spin and hrp then
+			hrp.CFrame = hrp.CFrame * CFrame.Angles(0, math.rad(15), 0)
+		end
+	end)
+end
+local function pararGiro()
+	if conexaoGiro then conexaoGiro:Disconnect() end
+	conexaoGiro = nil
+end
+
+local function resetarVelocidade()
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then hum.WalkSpeed = 16 end
+end
+
+-- ===== Anti ban =====
+local kickLogBox, statusHook
+local kickLogs = {}
+
+local function logKick(msg)
+	table.insert(kickLogs, 1, "• " .. tostring(msg))
+	if #kickLogs > 5 then table.remove(kickLogs) end
+	if kickLogBox then kickLogBox.Text = table.concat(kickLogs, "\n") end
+end
+
+local function rejoinAgora()
+	task.spawn(function()
+		for _ = 1, 3 do
+			pcall(function()
+				TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, player)
+			end)
+			task.wait(2)
+		end
+	end)
+end
+
+local function queueRejoin()
+	if cfg._rejoining or not cfg.AutoReconnect then return end
+	cfg._rejoining = true
+	task.delay(4, function()
+		pcall(function()
+			TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, player)
+		end)
+		task.wait(8)
+		cfg._rejoining = false
+	end)
+end
+
+local function ativarAntiKick()
+	if cfg._antiKickHooked then return true end
+	local ok = pcall(function()
+		local mt = getrawmetatable(game)
+		if not mt then error("sem metatable") end
+		local antigoNamecall = mt.__namecall
+		setreadonly(mt, false)
+		mt.__namecall = newcclosure(function(self, ...)
+			if getnamecallmethod() == "Kick" and self == player then
+				if cfg.AntiKick then
+					local args = { ... }
+					logKick(tostring(args[1] or "sem mensagem"))
+					rejoinAgora()
+					return
+				end
+			end
+			return antigoNamecall(self, ...)
+		end)
+		setreadonly(mt, true)
+	end)
+	if not ok then
+		ok = pcall(function()
+			local antigoKick = hookfunction(player.Kick, function(self, msg)
+				if cfg.AntiKick then
+					logKick(tostring(msg or "sem mensagem"))
+					rejoinAgora()
+					return
+				end
+				return antigoKick(self, msg)
+			end)
+		end)
+	end
+	cfg._antiKickHooked = ok
+	if statusHook then
+		statusHook.Text = ok and "hook ativo" or "hook indisponível"
+		statusHook.TextColor3 = ok and VERDE or AMARELO
+	end
+	return ok
+end
+
+local function protecaoMaxima()
+	cfg.AntiKick, cfg.AutoReconnect, cfg.AntiAFK = true, true, true
+	cfg.AntiScreenshot, cfg.AntiDetector, cfg.God = true, true, true
+	ativarAntiKick()
+end
+
+-- ===== Leitura / alternância =====
+local function ler(id)
+	if id == "AimbotForte" then return cfg.AimbotMode == "Forte" end
+	if id == "AimbotFraco" then return cfg.AimbotMode == "Fraco" end
+	if id == "NpcForte" then return cfg.NpcAimbotMode == "Forte" end
+	if id == "NpcFraco" then return cfg.NpcAimbotMode == "Fraco" end
+	return cfg[id] == true
+end
+
+local function alternar(id)
+	if id == "AimbotForte" then
+		cfg.AimbotMode = (cfg.AimbotMode == "Forte") and "None" or "Forte"
+	elseif id == "AimbotFraco" then
+		cfg.AimbotMode = (cfg.AimbotMode == "Fraco") and "None" or "Fraco"
+	elseif id == "NpcForte" then
+		cfg.NpcAimbotMode = (cfg.NpcAimbotMode == "Forte") and "None" or "Forte"
+	elseif id == "NpcFraco" then
+		cfg.NpcAimbotMode = (cfg.NpcAimbotMode == "Fraco") and "None" or "Fraco"
+	elseif id == "Spin" then
+		cfg.Spin = not cfg.Spin
+		if cfg.Spin then iniciarGiro() else pararGiro() end
+	elseif id == "AntiKick" then
+		cfg.AntiKick = not cfg.AntiKick
+		if cfg.AntiKick then ativarAntiKick() end
+	elseif id == "SpeedOn" then
+		cfg.SpeedOn = not cfg.SpeedOn
+		if not cfg.SpeedOn then resetarVelocidade() end
+	elseif id == "MaxProt" then
+		cfg.MaxProt = not cfg.MaxProt
+		if cfg.MaxProt then protecaoMaxima() end
+	elseif id == "ChapeuAtivo" then
+		cfg.ChapeuAtivo = not cfg.ChapeuAtivo
+		if cfg.ChapeuAtivo then iniciarChapeu() else pararChapeu() end
+	else
+		cfg[id] = not cfg[id]
+	end
+end
+
+-- ===== Construtores de linha =====
+local atualizadores, comandos = {}, {}
+local ordemVis, ordemBot, ordemExt, ordemAju, ordemFun = 0, 0, 0, 0, 0
+
+local function proximaOrdem(p)
+	if p == pVis then ordemVis += 1 return ordemVis end
+	if p == pBot then ordemBot += 1 return ordemBot end
+	if p == pExt then ordemExt += 1 return ordemExt end
+	if p == pAju then ordemAju += 1 return ordemAju end
+	ordemFun += 1 return ordemFun
+end
+
+local function addSecao(txt, p)
+	texto(p, "-- " .. txt, UDim2.new(), UDim2.new(1, -8, 0, 20), APAGADO, 11, {
+		LayoutOrder = proximaOrdem(p), TextTransparency = 0.25,
+	})
+end
+
+local function addAviso(txt, p)
+	texto(p, txt, UDim2.new(), UDim2.new(1, -8, 0, 26), AMARELO, 10, {
+		LayoutOrder = proximaOrdem(p), TextTransparency = 0.15, TextWrapped = true,
+	})
+end
+
+local function addToggle(rotulo, id, p, alias)
+	local b = botao(p, "", UDim2.new(), UDim2.new(1, -8, 0, 32))
+	b.LayoutOrder = proximaOrdem(p)
+	local traco = borda(b, APAGADO, 1, 0.85)
+	local lbl = texto(b, "> " .. rotulo, UDim2.fromOffset(10, 0), UDim2.new(1, -74, 1, 0), APAGADO, 12)
+	local tag = texto(b, "[OFF]", UDim2.new(1, -60, 0, 0), UDim2.fromOffset(52, 32), APAGADO, 12,
+		{ TextXAlignment = Enum.TextXAlignment.Right })
+
+	local function aplicar()
+		local ativo = ler(id)
+		lbl.TextColor3 = ativo and VERDE or APAGADO
+		tag.Text = ativo and "[ON]" or "[OFF]"
+		tag.TextColor3 = ativo and VERDE or APAGADO
+		traco.Color = ativo and VERDE or APAGADO
+		traco.Transparency = ativo and 0.2 or 0.85
+		b.BackgroundColor3 = ativo and PAINEL_ON or PAINEL
+	end
+	aplicar()
+	table.insert(atualizadores, { p, aplicar })
+
+	b.Activated:Connect(function()
+		alternar(id)
+		aplicar()
+		log("> " .. id:lower() .. " = " .. (ler(id) and "on" or "off"), ler(id) and VERDE or APAGADO)
+	end)
+
+	local chave = (alias or rotulo):lower():gsub("[%s_%+%-%(%)]", "")
+	comandos[chave] = function() alternar(id) aplicar() end
+end
+
+local function addStepper(rotulo, id, min, max, passo, p)
+	local f = criar("Frame", {
+		Size = UDim2.new(1, -8, 0, 32), BackgroundColor3 = PAINEL,
+		LayoutOrder = proximaOrdem(p),
+	}, p)
+	canto(f, 6)
+	borda(f, APAGADO, 1, 0.85)
+	texto(f, rotulo, UDim2.fromOffset(10, 0), UDim2.new(1, -110, 1, 0), APAGADO, 12)
+
+	local valor = texto(f, tostring(cfg[id]), UDim2.new(1, -86, 0, 0), UDim2.fromOffset(40, 32),
+		VERDE, 12, { TextXAlignment = Enum.TextXAlignment.Right })
+
+	local menos = botao(f, "-", UDim2.new(1, -44, 0, 5), UDim2.fromOffset(18, 22), 13)
+	local mais = botao(f, "+", UDim2.new(1, -22, 0, 5), UDim2.fromOffset(18, 22), 13)
+	borda(menos, VERDE, 1, 0.7)
+	borda(mais, VERDE, 1, 0.7)
+
+	local travado = false
+	local function mudar(delta)
+		if travado then return end
+		travado = true
+		cfg[id] = math.clamp(cfg[id] + delta, min, max)
+		valor.Text = tostring(cfg[id])
+		task.wait(0.09)
+		travado = false
+	end
+	menos.MouseButton1Down:Connect(function() mudar(-passo) end)
+	mais.MouseButton1Down:Connect(function() mudar(passo) end)
+end
+
+local function addAcao(rotulo, p, aoClicar)
+	local b = botao(p, rotulo, UDim2.new(), UDim2.new(1, -8, 0, 32), 12)
+	b.LayoutOrder = proximaOrdem(p)
+	b.BackgroundColor3 = Color3.fromRGB(0, 55, 36)
+	b.TextColor3 = VERDE
+	local traco = borda(b, VERDE, 1, 0.4)
+	b.Activated:Connect(function()
+		aoClicar()
+		traco.Transparency = 0
+		task.delay(0.15, function() traco.Transparency = 0.4 end)
+	end)
+	return b
+end
+
+local function addAlvo(rotulo, parte, chave, p)
+	local b = botao(p, "> " .. rotulo, UDim2.new(), UDim2.new(1, -8, 0, 28), 12)
+	b.LayoutOrder = proximaOrdem(p)
+	local traco = borda(b, APAGADO, 1, 0.85)
+	local marca = texto(b, "[ ]", UDim2.new(1, -44, 0, 0), UDim2.fromOffset(34, 28), APAGADO, 12,
+		{ TextXAlignment = Enum.TextXAlignment.Right })
+
+	local function aplicar()
+		local ativo = (cfg[chave] == parte)
+		b.TextColor3 = ativo and VERDE or APAGADO
+		marca.Text = ativo and "[x]" or "[ ]"
+		marca.TextColor3 = ativo and VERDE or APAGADO
+		traco.Color = ativo and VERDE or APAGADO
+		traco.Transparency = ativo and 0.2 or 0.85
+	end
+	aplicar()
+	table.insert(atualizadores, { p, aplicar })
+	b.Activated:Connect(function()
+		cfg[chave] = parte
+		aplicar()
+	end)
+end
+
+-- ===== Aba VISUAL =====
+addSecao("JOGADORES", pVis)
+addToggle("ESP + LINHAS", "ESP", pVis, "esp")
+addToggle("ESP DE CARROS", "CarESP", pVis, "carros")
+addToggle("AIMBOT FORTE", "AimbotForte", pVis, "aimbotforte")
+addToggle("AIMBOT FRACO", "AimbotFraco", pVis, "aimbotfraco")
+addToggle("MOSTRAR FOV", "FOV", pVis, "fov")
+addToggle("IGNORAR TIME", "SafeTeam", pVis, "time")
+addToggle("LED RGB", "LEDActive", pVis, "led")
+addToggle("GIRAR", "Spin", pVis, "giro")
+addSecao("TELEPORTE", pVis)
+addAcao("ABRIR TELEPORTE", pVis, function() abrirTP() end)
+addSecao("FOCO DE MIRA", pVis)
+addAlvo("CABEÇA", "Head", "TargetPart", pVis)
+addAlvo("PEITO", "Torso", "TargetPart", pVis)
+addAlvo("BRAÇO DIREITO", "RightArm", "TargetPart", pVis)
+addAlvo("BRAÇO ESQUERDO", "LeftArm", "TargetPart", pVis)
+addAlvo("PERNAS", "Legs", "TargetPart", pVis)
+addSecao("MOVIMENTO", pVis)
+addToggle("VELOCIDADE", "SpeedOn", pVis, "speed")
+addStepper("VELOCIDADE (STUDS)", "Speed", 16, 300, 10, pVis)
+addSecao("TESTE (AVISO)", pVis)
+addAviso("[!] esp de teste do arquivo 'chapeu' — nao substitui o esp principal, os dois rodam juntos", pVis)
+addToggle("ESP TESTE (CHAPÉU)", "ChapeuAtivo", pVis, "teste")
+addToggle("CAIXA", "ChCaixa", pVis, "testecaixa")
+addToggle("BARRA DE VIDA", "ChVida", pVis, "testevida")
+addToggle("NOME", "ChNome", pVis, "testenome")
+addToggle("CHAPÉU RGB", "ChChapeu", pVis, "testechapeu")
+addToggle("PARTÍCULAS", "ChParticulas", pVis, "testepart")
+addToggle("SOMBRA", "ChSombra", pVis, "testesombra")
+addStepper("DISTÂNCIA TESTE", "ChDist", 50, 2000, 50, pVis)
+
+-- ===== Aba BOT =====
+addSecao("BOTS DO JOGO", pBot)
+addToggle("ESP DE NPC", "NpcESP", pBot, "npc")
+addSecao("AIMBOT EM NPC", pBot)
+addToggle("AIMBOT FORTE (NPC)", "NpcForte", pBot, "npcf")
+addToggle("AIMBOT FRACO (NPC)", "NpcFraco", pBot, "npcx")
+addToggle("MOSTRAR FOV (NPC)", "NpcFOV", pBot, "npcfov")
+addSecao("FOCO DE MIRA (NPC)", pBot)
+addAlvo("CABEÇA", "Head", "NpcTarget", pBot)
+addAlvo("PEITO", "Torso", "NpcTarget", pBot)
+addAlvo("BRAÇO DIREITO", "RightArm", "NpcTarget", pBot)
+addAlvo("BRAÇO ESQUERDO", "LeftArm", "NpcTarget", pBot)
+addAlvo("PERNAS", "Legs", "NpcTarget", pBot)
+
+-- ===== Aba AJUSTES =====
+addSecao("FOV", pAju)
+addStepper("TAMANHO FOV", "FOVSize", 10, 800, 10, pAju)
+addStepper("ALINHADOR FOV", "FOVPos", -300, 300, 5, pAju)
+addSecao("DISTÂNCIAS", pAju)
+addStepper("DISTÂNCIA CARRO", "CarDist", 50, 5000, 50, pAju)
+addStepper("DISTÂNCIA NPC", "NpcDist", 50, 5000, 50, pAju)
+addStepper("DISTÂNCIA TELEPORTE", "TpDist", 3, 40, 1, pAju)
+addSecao("APARÊNCIA", pAju)
+addToggle("TRANSPARÊNCIA DO PAINEL", "Transp", pAju, "transp")
+addStepper("VELO LED", "LEDSpeed", 1, 50, 1, pAju)
+addStepper("COR R", "R", 0, 255, 5, pAju)
+addStepper("COR G", "G", 0, 255, 5, pAju)
+addStepper("COR B", "B", 0, 255, 5, pAju)
+
+-- ===== Aba FUNÇÕES =====
+addSecao("PROTEÇÃO DO HUB", pFun)
+addToggle("PROTEÇÃO MÁXIMA", "MaxProt", pFun, "maxprot")
+addToggle("ANTI DETECTOR (UI)", "AntiDetector", pFun, "antidetector")
+addToggle("MODO STEALTH", "Stealth", pFun, "stealth")
+addToggle("ANTI KICK", "AntiKick", pFun, "antikick")
+addToggle("ANTI AFK", "AntiAFK", pFun, "antiafk")
+addToggle("ANTI SCREENSHOT", "AntiScreenshot", pFun, "antiscreen")
+addToggle("AUTO REJOIN", "AutoReconnect", pFun, "rejoin")
+addToggle("MODO DEUS", "God", pFun, "deus")
+
+statusHook = texto(pFun, "hook: aguardando ativação", UDim2.new(), UDim2.new(1, -8, 0, 18),
+	APAGADO, 11, { LayoutOrder = proximaOrdem(pFun), TextTransparency = 0.3 })
+
+local linhaKick = botao(pFun, "", UDim2.new(), UDim2.new(1, -8, 0, 30))
+linhaKick.LayoutOrder = proximaOrdem(pFun)
+borda(linhaKick, APAGADO, 1, 0.85)
+texto(linhaKick, "> KICKS BLOQUEADOS", UDim2.fromOffset(10, 0), UDim2.new(1, -44, 1, 0), APAGADO, 12)
+local seta = texto(linhaKick, "v", UDim2.new(1, -34, 0, 0), UDim2.fromOffset(24, 30), APAGADO, 12,
+	{ TextXAlignment = Enum.TextXAlignment.Right })
+
+local caixaKick = criar("Frame", {
+	Size = UDim2.new(1, -8, 0, 84), BackgroundColor3 = Color3.fromRGB(10, 14, 10),
+	Visible = false, LayoutOrder = proximaOrdem(pFun),
+}, pFun)
+canto(caixaKick, 6)
+borda(caixaKick, APAGADO, 1, 0.85)
+kickLogBox = texto(caixaKick, "nenhum kick registrado.", UDim2.fromOffset(8, 6),
+	UDim2.new(1, -16, 1, -12), APAGADO, 11, {
+		TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top,
+	})
+
+linhaKick.Activated:Connect(function()
+	caixaKick.Visible = not caixaKick.Visible
+	seta.Text = caixaKick.Visible and "^" or "v"
+end)
+
+-- ===== Aba EXTRAS =====
+addSecao("ESTATÍSTICAS", pExt)
+local caixaStats = criar("Frame", {
+	Size = UDim2.new(1, -8, 0, 84), BackgroundColor3 = PAINEL, LayoutOrder = proximaOrdem(pExt),
+}, pExt)
+canto(caixaStats, 6)
+borda(caixaStats, APAGADO, 1, 0.85)
+
+local function linhaStat(y, rotulo)
+	texto(caixaStats, rotulo, UDim2.fromOffset(10, y), UDim2.new(1, -120, 0, 24), APAGADO, 12)
+	return texto(caixaStats, "--", UDim2.new(1, -110, 0, y), UDim2.fromOffset(100, 24), VERDE, 12,
+		{ TextXAlignment = Enum.TextXAlignment.Right })
+end
+local vPlayers = linhaStat(4, "jogadores")
+local vPing = linhaStat(30, "ping")
+local vFps = linhaStat(56, "fps")
+
+addSecao("SEU PERSONAGEM", pExt)
+local vp = criar("ViewportFrame", {
+	Size = UDim2.new(1, -8, 0, 170), BackgroundColor3 = Color3.fromRGB(16, 24, 18),
+	BorderSizePixel = 1, BorderColor3 = VERDE, Ambient = Color3.new(1, 1, 1),
+	LightColor = Color3.new(1, 1, 1), LightDirection = Vector3.new(-0.3, -1, -0.7),
+	LayoutOrder = proximaOrdem(pExt),
+}, pExt)
+canto(vp, 6)
+local vpAviso = texto(vp, "carregando personagem...", UDim2.new(), UDim2.fromScale(1, 1),
+	APAGADO, 12, { TextXAlignment = Enum.TextXAlignment.Center })
+local vpCam = criar("Camera", {
+	FieldOfView = 40, CFrame = CFrame.lookAt(Vector3.new(0, 1, 9), Vector3.new(0, 1, 0)),
+}, vp)
+vp.CurrentCamera = vpCam
+
+addSecao("CONEXÃO", pExt)
+addAcao("RECONECTAR AGORA", pExt, function()
+	cfg._rejoining = false
+	queueRejoin()
+end)
+
+addSecao("CRÉDITOS", pExt)
+for _, creditos in ipairs({ "executor: delta", "versão do hub: 6.0", "criadores: mz studio", "créditos: mz mod" }) do
+	local l = texto(pExt, creditos, UDim2.new(), UDim2.new(1, -8, 0, 22), APAGADO, 11, {
+		LayoutOrder = proximaOrdem(pExt), BackgroundColor3 = PAINEL,
+		BackgroundTransparency = 0, TextXAlignment = Enum.TextXAlignment.Center,
+	})
+	canto(l, 6)
+end
+
+local btnDiscord = addAcao("COPIAR LINK DO DISCORD", pExt, function()
+	if setclipboard then
+		setclipboard("https://discord.gg/q8gpA7CnF")
+		btnDiscord.Text = "LINK COPIADO!"
+		task.delay(2, function() btnDiscord.Text = "COPIAR LINK DO DISCORD" end)
+	else
+		btnDiscord.Text = "ERRO: SEM SUPORTE"
+		task.delay(2, function() btnDiscord.Text = "COPIAR LINK DO DISCORD" end)
+	end
+end)
+
+-- ===== Preview 3D =====
+local previewModel
+local function limparPreview()
+	if previewModel then pcall(function() previewModel:Destroy() end) end
+	previewModel = nil
+end
+
+local function montarPreview()
+	limparPreview()
+	local char = player.Character
+	if not char then return end
+	local arch = char.Archivable
+	if not arch then pcall(function() char.Archivable = true end) end
+	local ok, clone = pcall(char.Clone, char)
+	if not arch then pcall(function() char.Archivable = false end) end
+	if not ok or not clone then
+		vpAviso.Text = "personagem indisponível"
+		return
+	end
+	for _, d in ipairs(clone:GetDescendants()) do
+		if d:IsA("BasePart") then
+			d.Anchored = true
+			d.CanCollide = false
+			d.Massless = true
+			d.Transparency = 0
+		end
+	end
+	local hum = clone:FindFirstChildOfClass("Humanoid")
+	if hum then pcall(function() hum:Destroy() end) end
+	local raiz = clone:FindFirstChild("HumanoidRootPart") or clone:FindFirstChildWhichIsA("BasePart")
+	if not raiz then
+		pcall(function() clone:Destroy() end)
+		vpAviso.Text = "personagem indisponível"
+		return
+	end
+	clone.PrimaryPart = raiz
+	local okPiv = pcall(function() clone:PivotTo(CFrame.new(0, 0, 0)) end)
+	if not okPiv then
+		pcall(function()
+			local base = raiz.CFrame
+			for _, d in ipairs(clone:GetDescendants()) do
+				if d:IsA("BasePart") then d.CFrame = base:ToObjectSpace(d.CFrame) end
+			end
+		end)
+	end
+	local altura = 5
+	pcall(function() altura = math.max(clone:GetExtentsSize().Y, 2) end)
+	vpCam.CFrame = CFrame.lookAt(Vector3.new(0, 0.5, altura * 1.9), Vector3.new(0, 0, 0))
+	clone.Parent = vp
+	previewModel = clone
+	vpAviso.Visible = false
+end
+
+-- ===== Painel de teleporte =====
+local tpFrame = criar("Frame", {
+	AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(300, 340), BackgroundColor3 = FUNDO,
+	Visible = false, ZIndex = 900, ClipsDescendants = true,
+}, gui)
+canto(tpFrame, 8)
+local tpStroke = borda(tpFrame, VERDE, 2)
+criar("UIGradient", {
+	Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, VERDE),
+		ColorSequenceKeypoint.new(1, ROXO),
+	}),
+}, tpStroke)
+
+local tpHeader = criar("Frame", {
+	Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = PAINEL,
+	BackgroundTransparency = 0.2, ZIndex = 901, Active = true,
+}, tpFrame)
+texto(tpHeader, "> teleporte", UDim2.fromOffset(10, 0), UDim2.new(1, -160, 1, 0), VERDE, 14, { ZIndex = 902 })
+
+local tpVoltar = botao(tpHeader, "VOLTAR", UDim2.new(1, -108, 0, 6), UDim2.fromOffset(56, 26), 10)
+tpVoltar.ZIndex = 902
+borda(tpVoltar, VERDE, 1, 0.5)
+local tpClose = botao(tpHeader, "x", UDim2.new(1, -46, 0, 6), UDim2.fromOffset(36, 26), 12)
+tpClose.ZIndex = 902
+borda(tpClose, ROSA, 1, 0.5)
+
+local tpList = criar("ScrollingFrame", {
+	Position = UDim2.fromOffset(8, 44), Size = UDim2.new(1, -16, 1, -52),
+	BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 2,
+	ScrollBarImageColor3 = VERDE, CanvasSize = UDim2.new(),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y, ZIndex = 902,
+}, tpFrame)
+criar("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, tpList)
+
+local function voltarCamera()
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		cam().CameraSubject = hum
+		cam().CameraType = Enum.CameraType.Custom
+	end
+end
+
+local function teleportarPara(alvo)
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local destinoRoot = alvo.Character and alvo.Character:FindFirstChild("HumanoidRootPart")
+	if not (hrp and destinoRoot) then return end
+	local destino = destinoRoot.CFrame * CFrame.new(0, 0, cfg.TpDist)
+	hrp.CFrame = CFrame.new(destino.Position, Vector3.new(destinoRoot.Position.X, destino.Position.Y, destinoRoot.Position.Z))
+	voltarCamera()
+	log("[tp] " .. alvo.Name, CIANO)
+end
+
+local tpRodando = false
+local function montarListaTP()
+	for _, c in ipairs(tpList:GetChildren()) do
+		if c:IsA("Frame") then c:Destroy() end
+	end
+	local ordemTp = 0
+	for _, alvo in ipairs(Players:GetPlayers()) do
+		if alvo ~= player then
+			ordemTp += 1
+			local row = criar("Frame", {
+				Size = UDim2.new(1, -8, 0, 40), BackgroundColor3 = PAINEL,
+				LayoutOrder = ordemTp, ZIndex = 903,
+			}, tpList)
+			canto(row, 6)
+			borda(row, APAGADO, 1, 0.8)
+			texto(row, alvo.DisplayName .. " (@" .. alvo.Name .. ")", UDim2.fromOffset(10, 0),
+				UDim2.new(1, -84, 1, 0), alvo.Team and alvo.Team.TeamColor.Color or APAGADO, 11,
+				{ TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 903 })
+
+			local bVer = botao(row, "ver", UDim2.new(1, -76, 0, 5), UDim2.fromOffset(32, 30), 10)
+			bVer.ZIndex = 903
+			borda(bVer, CIANO, 1, 0.6)
+			local bTp = botao(row, "tp", UDim2.new(1, -40, 0, 5), UDim2.fromOffset(32, 30), 10)
+			bTp.ZIndex = 903
+			borda(bTp, VERDE, 1, 0.5)
+
+			bVer.Activated:Connect(function()
+				local hum = alvo.Character and alvo.Character:FindFirstChildOfClass("Humanoid")
+				if hum then
+					cam().CameraSubject = hum
+					cam().CameraType = Enum.CameraType.Custom
+				end
+			end)
+			bTp.Activated:Connect(function() teleportarPara(alvo) end)
+		end
+	end
+end
+
+function abrirTP()
+	tpFrame.Visible = true
+	montarListaTP()
+	if not tpRodando then
+		tpRodando = true
+		task.spawn(function()
+			while tpFrame.Visible and gui.Parent do
+				task.wait(2)
+				if tpFrame.Visible then montarListaTP() end
+			end
+			tpRodando = false
+		end)
+	end
+end
+
+tpClose.Activated:Connect(function() tpFrame.Visible = false end)
+tpVoltar.Activated:Connect(voltarCamera)
+
+-- ===== Comandos =====
+local conexoes = {}
+
+local function limparConsole()
+	for _, l in ipairs(linhas) do l:Destroy() end
+	table.clear(linhas)
+end
+
+entrada.FocusLost:Connect(function(enter)
+	if not enter then return end
+	local bruto = entrada.Text
+	local cmd = (bruto:lower():gsub("[%s_%-]", ""))
+	entrada.Text = ""
+	if cmd == "" then return end
+	log("> " .. bruto, CIANO)
+
+	if cmd == "clear" then
+		limparConsole()
+	elseif cmd == "help" then
+		log("help clear sobre tp | toggles: esp teste carros fov giro speed deus npc led", VERDE)
+	elseif cmd == "sobre" then
+		log("[+] " .. NOME .. " v1.0 | base mz uriel 6.0 | modulo teste: chapeu", VERDE)
+	elseif cmd == "tp" then
+		abrirTP()
+	elseif comandos[cmd] then
+		comandos[cmd]()
+		log("[+] " .. cmd .. " alternado", VERDE)
+	else
+		log("[x] comando não encontrado", ROSA)
+	end
+end)
+
+-- ===== Arrasto com clamp =====
+local arrastando, inicio, posInicial
+barra.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+		arrastando, inicio, posInicial = input, input.Position, janela.Position
+		local c
+		c = input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then
+				arrastando = nil
+				c:Disconnect()
+			end
+		end)
+	end
+end)
+
+table.insert(conexoes, UserInputService.InputChanged:Connect(function(input)
+	if not arrastando then return end
+	if input ~= arrastando and input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+	local d = input.Position - inicio
+	local v = cam().ViewportSize
+	local meia = Vector2.new(LARG, ALT) * escala.Scale / 2
+	janela.Position = UDim2.new(
+		0.5, math.clamp(posInicial.X.Offset + d.X, -v.X / 2 + meia.X, v.X / 2 - meia.X),
+		0.5, math.clamp(posInicial.Y.Offset + d.Y, -v.Y / 2 + meia.Y, v.Y / 2 - meia.Y)
+	)
+end))
+
+local conexaoEscala
+local function ligarEscala()
+	if conexaoEscala then conexaoEscala:Disconnect() end
+	local c = cam()
+	if c then
+		conexaoEscala = c:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+			escala.Scale = escalaIdeal()
+		end)
+	end
+end
+ligarEscala()
+table.insert(conexoes, workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+	ligarEscala()
+	escala.Scale = escalaIdeal()
+end))
+
+-- ===== Eventos de jogador =====
+local function ligarJogador(alvo)
+	alvo.CharacterRemoving:Connect(function() limparESP(alvo) end)
+end
+for _, alvo in ipairs(Players:GetPlayers()) do
+	if alvo ~= player then ligarJogador(alvo) end
+end
+table.insert(conexoes, Players.PlayerAdded:Connect(function(alvo) ligarJogador(alvo) end))
+table.insert(conexoes, Players.PlayerRemoving:Connect(function(alvo)
+	limparESP(alvo)
+	if tracers[alvo] then
+		pcall(function() tracers[alvo]:Remove() end)
+		tracers[alvo] = nil
+	end
+end))
+
+-- ===== Loops de sistema =====
+local quadros, tempo = 0, 0
+table.insert(conexoes, RunService.RenderStepped:Connect(function(dt)
+	quadros += 1
+	tempo += dt
+	if tempo >= 0.5 then
+		status.Text = string.format("FPS %d | %s", math.round(quadros / tempo), os.date("%H:%M:%S"))
+		quadros, tempo = 0, 0
+	end
+	for _, c in ipairs(chuva) do
+		c.y += c.vel * dt
+		if c.y > ALT then
+			c.y = -170
+			c.label.Text = coluna()
+		end
+		c.label.Position = UDim2.fromOffset(c.x, c.y)
+	end
+	for i = 1, #atualizadores do
+		local a = atualizadores[i]
+		if a[1].Visible then a[2]() end
+	end
+end))
+
+task.spawn(function()
+	while gui.Parent do
+		task.wait(2)
+		if cfg.NpcESP or cfg.NpcAimbotMode ~= "None" then pcall(scanNpcs) end
+	end
+end)
+
+task.spawn(function()
+	while gui.Parent do
+		task.wait(2)
+		if cfg.CarESP then pcall(scanCars) end
+	end
+end)
+
+table.insert(conexoes, RunService.RenderStepped:Connect(function()
+	if not (cfg.NpcESP or cfg.NpcAimbotMode ~= "None") then
+		if next(npcESP) then limparNpcESP() end
+		return
+	end
+	local origin = cam().CFrame.Position
+	for model, dados in pairs(npcESP) do
+		pcall(function()
+			local root = dados.root
+			if not root or not root.Parent then
+				dados.hl:Destroy() dados.bb:Destroy()
+				npcESP[model] = nil
+				return
+			end
+			local d = (root.Position - origin).Magnitude
+			if d > cfg.NpcDist then
+				dados.hl:Destroy() dados.bb:Destroy()
+				npcESP[model] = nil
+				return
+			end
+			dados.hl.Enabled = cfg.NpcESP
+			dados.bb.Enabled = cfg.NpcESP
+			dados.lbl.Text = string.format("[BOT] %s • %dm", model.Name, math.floor(d))
+		end)
+	end
+end))
+
+table.insert(conexoes, RunService.RenderStepped:Connect(function()
+	if not cfg.CarESP then
+		if next(carESP) then limparCarESP() end
+		return
+	end
+	local origin = cam().CFrame.Position
+	for inst, dados in pairs(carESP) do
+		pcall(function()
+			local root = dados.root
+			if not root or not root.Parent then
+				dados.hl:Destroy() dados.bb:Destroy()
+				carESP[inst] = nil
+				return
+			end
+			local d = (root.Position - origin).Magnitude
+			if d > cfg.CarDist then
+				dados.hl:Destroy() dados.bb:Destroy()
+				carESP[inst] = nil
+				return
+			end
+			dados.lbl.Text = string.format("%s • %dm", inst.Name, math.floor(d))
+		end)
+	end
+end))
+
+-- Loop visual / aimbot
+table.insert(conexoes, RunService.RenderStepped:Connect(function()
+	local c = cam()
+	fovFrame.Visible = cfg.FOV or cfg.NpcFOV
+	fovFrame.Size = UDim2.fromOffset(cfg.FOVSize * 2, cfg.FOVSize * 2)
+	fovFrame.Position = UDim2.new(0.5, 0, 0.5, cfg.FOVPos)
+
+	local cor = corReal()
+	local fundoEscuro = Color3.new(cor.R * 0.12, cor.G * 0.14, cor.B * 0.12)
+	janela.BackgroundColor3 = fundoEscuro
+	janela.BackgroundTransparency = cfg.Transp and 0.8 or 0.05
+	tpFrame.BackgroundColor3 = fundoEscuro
+
+	local corBorda
+	if cfg.LEDActive then
+		corBorda = Color3.fromHSV((tick() * (cfg.LEDSpeed / 10)) % 1, 1, 1)
+	else
+		corBorda = cor
+	end
+	fovStroke.Color = corBorda
+	tpStroke.Color = corBorda
+
+	if cfg.ESP then
+		for _, alvo in ipairs(Players:GetPlayers()) do
+			if alvo ~= player then atualizarESP(alvo) end
+		end
+	elseif next(tracers) or next(highlights) then
+		for _, alvo in ipairs(Players:GetPlayers()) do
+			if alvo ~= player then limparESP(alvo) end
+		end
+	end
+
+	local alvoParte, menor = nil, cfg.FOVSize
+	local centro = Vector2.new(c.ViewportSize.X / 2, c.ViewportSize.Y / 2 + cfg.FOVPos)
+
+	if cfg.AimbotMode ~= "None" then
+		for _, alvo in ipairs(Players:GetPlayers()) do
+			if alvo ~= player then
+				local char = alvo.Character
+				local ignorar = cfg.SafeTeam and alvo.Team == player.Team
+				if char and not ignorar then
+					local hum = char:FindFirstChild("Humanoid")
+					if hum and hum.Health > 0 then
+						local parte = getPrecisePart(char, cfg.TargetPart)
+						if parte then
+							local pos, vis = c:WorldToViewportPoint(parte.Position)
+							if vis then
+								local d = (Vector2.new(pos.X, pos.Y) - centro).Magnitude
+								if d <= cfg.FOVSize and d < menor then
+									menor, alvoParte = d, parte
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	if cfg.NpcAimbotMode ~= "None" then
+		for model, dados in pairs(npcESP) do
+			pcall(function()
+				local root = dados.root
+				if root and root.Parent then
+					local hum = model:FindFirstChildOfClass("Humanoid")
+					if hum and hum.Health > 0 then
+						local parte = getPrecisePart(model, cfg.NpcTarget)
+						if parte then
+							local pos, vis = c:WorldToViewportPoint(parte.Position)
+							if vis then
+								local d = (Vector2.new(pos.X, pos.Y) - centro).Magnitude
+								if d <= cfg.FOVSize and d < menor then
+									menor, alvoParte = d, parte
+								end
+							end
+						end
+					end
+				end
+			end)
+		end
+	end
+
+	if alvoParte then
+		local forca = (cfg.AimbotMode == "Forte" or cfg.NpcAimbotMode == "Forte") and 1 or 0.15
+		c.CFrame = c.CFrame:Lerp(CFrame.new(c.CFrame.Position, alvoParte.Position), forca)
+	end
+end))
+
+-- Stealth
+table.insert(conexoes, RunService.RenderStepped:Connect(function()
+	if cfg.Stealth then
+		if janela.Visible then janela.Visible = false end
+		if icone.Visible then icone.Visible = false end
+	elseif not cfg.AntiScreenshot then
+		if not icone.Visible and not janela.Visible then icone.Visible = true end
+	end
+end))
+
+-- Anti AFK
+pcall(function()
+	table.insert(conexoes, player.Idled:Connect(function()
+		if cfg.AntiAFK then
+			pcall(function()
+				VirtualUser:CaptureController()
+				VirtualUser:ClickButton2(Vector2.new())
+			end)
+		end
+	end))
+end)
+
+task.spawn(function()
+	while gui.Parent do
+		task.wait(45)
+		if cfg.AntiAFK then
+			pcall(function()
+				VirtualUser:CaptureController()
+				VirtualUser:ClickButton2(Vector2.new())
+			end)
+		end
+	end
+end)
+
+-- Anti screenshot
+task.spawn(function()
+	local hud = playerGui:WaitForChild("ScreenshotHud", 15)
+	if not hud then return end
+	local function checar()
+		if not cfg.AntiScreenshot then return end
+		local ativo = false
+		pcall(function() ativo = hud.Enabled and hud.Visible end)
+		if ativo then
+			janela.Visible = false
+			icone.Visible = false
+			tpFrame.Visible = false
+		else
+			if not cfg.Stealth then icone.Visible = true end
+		end
+	end
+	pcall(function() hud:GetPropertyChangedSignal("Enabled"):Connect(checar) end)
+	pcall(function() hud:GetPropertyChangedSignal("Visible"):Connect(checar) end)
+end)
+
+-- Anti detector
+task.spawn(function()
+	while true do
+		task.wait(1)
+		if cfg.AntiDetector then
+			local pg = player:FindFirstChildOfClass("PlayerGui")
+			if pg then
+				if not gui.Parent then pcall(function() gui.Parent = pg end) end
+				if not gui.Enabled then pcall(function() gui.Enabled = true end) end
+			end
+		end
+	end
+end)
+
+-- Deus / velocidade
+task.spawn(function()
+	while gui.Parent do
+		task.wait(0.4)
+		if cfg.God then
+			local char = player.Character
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			if hum then
+				hum.MaxHealth = math.huge
+				hum.Health = math.huge
+			end
+		end
+	end
+end)
+
+task.spawn(function()
+	while gui.Parent do
+		task.wait(0.15)
+		if cfg.SpeedOn then
+			local char = player.Character
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			if hum and hum.WalkSpeed ~= cfg.Speed then hum.WalkSpeed = cfg.Speed end
+		end
+	end
+end)
+
+-- Estatísticas
+local frames = 0
+table.insert(conexoes, RunService.RenderStepped:Connect(function() frames += 1 end))
+task.spawn(function()
+	while gui.Parent do
+		task.wait(1)
+		vPlayers.Text = #Players:GetPlayers() .. " / " .. Players.MaxPlayers
+		local ping = 0
+		pcall(function() ping = math.floor(Stats.Network.ServerStatsItem["Data Ping"]:GetValue()) end)
+		vPing.Text = ping .. " ms"
+		vFps.Text = tostring(frames)
+		frames = 0
+	end
+end)
+
+-- Preview periódico
+task.spawn(function()
+	task.wait(1)
+	pcall(montarPreview)
+	while gui.Parent do
+		task.wait(3)
+		pcall(montarPreview)
+	end
+end)
+player.CharacterAdded:Connect(function()
+	task.wait(1.5)
+	pcall(montarPreview)
+end)
+table.insert(conexoes, RunService.RenderStepped:Connect(function()
+	if previewModel and previewModel.Parent then
+		pcall(function() previewModel:PivotTo(CFrame.Angles(0, (tick() * 0.8) % (math.pi * 2), 0)) end)
+	end
+end))
+
+-- ===== Glitch no título =====
+task.spawn(function()
+	while gui.Parent do
+		task.wait(math.random(10, 25) / 10)
+		for _ = 1, 5 do
+			local p = math.random(2, math.max(2, #TITULO))
+			local falso = TITULO:sub(1, p - 1) .. simbolo() .. TITULO:sub(p + 1)
+			for i, c in ipairs(camadas) do
+				c.Text = falso
+				c.Position = UDim2.fromOffset(14 + math.random(-4, 4), math.random(-1, 1))
+			end
+			task.wait(0.05)
+		end
+		for i, c in ipairs(camadas) do
+			c.Text = TITULO
+			c.Position = UDim2.fromOffset(14 + DESVIO[i], 0)
+		end
+	end
+end)
+
+-- ===== Limpeza =====
+gui.Destroying:Connect(function()
+	pararChapeu()
+	for _, c in ipairs(conexoes) do c:Disconnect() end
+	for _, line in pairs(tracers) do pcall(function() line:Remove() end) end
+	limparNpcESP()
+	limparCarESP()
+	pararGiro()
+end)
+
+-- ===== Abertura =====
+task.spawn(function()
+	local abertura = texto(gui, "", UDim2.new(), UDim2.fromScale(1, 1), VERDE, 42, {
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextStrokeColor3 = ROXO, TextStrokeTransparency = 0.2,
+	})
+	for i = 1, #NOME do
+		abertura.Text = "> " .. NOME:sub(1, i) .. "_"
+		task.wait(0.12)
+	end
+	task.wait(0.7)
+	abertura:Destroy()
+
+	escala.Scale = escalaIdeal() * 0.7
+	janela.Visible = true
+	abrirAba("vis")
+	TweenService:Create(escala, TweenInfo.new(0.35, Enum.EasingStyle.Back), { Scale = escalaIdeal() }):Play()
+
+	local boot = {
+		{ '> local cli = require("nova")', CIANO },
+		{ "[+] núcleo carregado", VERDE },
+		{ "> cli:montar_abas({ vis, bot, ext, aju, fun })", CIANO },
+		{ "[+] 5 abas montadas", VERDE },
+		{ "> cli:carregar_modulos()", CIANO },
+		{ "[+] esp.lua / npc.lua / carros.lua", VERDE },
+		{ "[+] aimbot.lua / teleporte.lua", VERDE },
+		{ "[+] anti_ban.lua (kick, afk, rejoin, god)", VERDE },
+		{ "[!] teste/chapeu.lua carregado (isolado)", AMARELO },
+		{ "[+] " .. NOME .. " executado com sucesso", VERDE },
+	}
+	for _, linha in ipairs(boot) do
+		log(linha[1], linha[2])
+	end
+	task.wait(0.4)
+	log("[!] digite 'help' para ver os comandos", AMARELO)
+end)
+
+if cfg.AntiKick then
+	task.spawn(function()
+		task.wait(1)
+		pcall(ativarAntiKick)
+	end)
+end
