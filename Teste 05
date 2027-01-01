@@ -1,0 +1,3555 @@
+-- =========================================================
+-- NovaCLI — launcher visual
+-- Abertura: asas em caracteres
+-- Base de módulos: Mz URIEL 6.0 | ESP principal: "Chapéu"
+-- Anti-ban v7.3 (modo compatível, hooks opcionais)
+-- LocalScript em StarterPlayer > StarterPlayerScripts
+-- =========================================================
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local TeleportService = game:GetService("TeleportService")
+local VirtualUser = game:GetService("VirtualUser")
+local Stats = game:GetService("Stats")
+local Lighting = game:GetService("Lighting")
+local TextService = game:GetService("TextService")
+
+local NOME = "NovaCLI"
+local SCRIPTS = { "core.lua", "interface.lua", "esp.lua", "npc.lua", "aimbot.lua", "anti_ban.lua", "chapeu.lua" }
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+local LEVE = UserInputService.TouchEnabled
+
+local function cam()
+	return workspace.CurrentCamera
+end
+while not cam() do
+	workspace:GetPropertyChangedSignal("CurrentCamera"):Wait()
+end
+
+-- =========================================================
+-- ===== ANTI-BAN v7.3 (modo compatível) ===================
+-- =========================================================
+local AB
+do
+	local G = getgenv and getgenv() or _G
+	local HIST = G.__ab_hist
+	if type(HIST) ~= "table" or type(HIST.kicks) ~= "table" then
+		HIST = { kicks = {}, total = 0, ultimo = 0, estado = nil, criado = os.time(), namecallBanido = false }
+		G.__ab_hist = HIST
+	end
+
+	local LocalPlayer = player
+	local M = {}
+	AB = M
+	G.__AB = M
+
+	local CONFIG = {
+		AntiKick = true, HookKick = false, AutoRejoin = true, Bloquear = false,
+		EsconderGui = false, NomeFalso = true,
+		AntiAFK = true, AntiScreenshot = false,
+		HookNamecall = false,
+		RejoinDelay = 0.3, Cooldown = 10, MaxRejoin = 40, BackoffMax = 20,
+		ScriptURL = "", Spoof = false, BloquearRemotes = false,
+	}
+	if HIST.namecallBanido then CONFIG.HookNamecall = false end
+	M.Config = CONFIG
+	M.hist = HIST
+	M.visivel = true
+
+	local KICKED, REJOINANDO, INSTALADO, OCUPADO = false, false, false, false
+	local ULTIMO, CRIADO = 0, os.clock()
+	local LOG_LABEL, LOG_LINHAS = nil, {}
+	local GUIAS = setmetatable({}, { __mode = "k" })
+	local FANTASMA, AB_GUI = false, nil
+
+	local rawGetRaw = getrawmetatable
+	local rawGetMt = getmetatable
+	local rawSetRo = setreadonly
+	local PROXY, PROXY_MT
+
+	local KICK_ORIGINAL = LocalPlayer.Kick
+	local antigoNamecall, hookNamecall, hookKick
+
+	local NOMES = {
+		"CorePackages", "NotificationUi", "EmoteMenu", "PlayerList", "TouchGui",
+		"ChatWindow", "ChatScript", "InGameMenu", "SystemBar", "LoadingScreen",
+	}
+	local DETECTORES = {
+		"detect", "anticheat", "anti_cheat", "antiexploit", "exploit",
+		"checkclient", "scan", "verify", "monitor", "guard", "flag",
+	}
+	local CODIGOS = {
+		[256] = "conexoes", [264] = "rede", [265] = "rede", [267] = "teleporte",
+		[268] = "cheio", [269] = "teleporte", [270] = "fechando", [271] = "fechando",
+		[272] = "join", [276] = "cheio", [524] = "manutencao", [525] = "rede",
+		[773] = "servidor", [774] = "servidor",
+	}
+	local DESCRICAO = {
+		conexoes = "conexoes demais", rede = "falha de rede", teleporte = "kick do jogo",
+		cheio = "servidor cheio", fechando = "servidor fechando", join = "join falhou",
+		manutencao = "manutencao", servidor = "kick do servidor",
+	}
+
+	local function cclo(fn)
+		if not newcclosure then return fn end
+		local ok, r = pcall(newcclosure, fn)
+		if ok and type(r) == "function" then return r end
+		return fn
+	end
+
+	local function log(msg, aviso)
+		table.insert(LOG_LINHAS, 1, msg)
+		while #LOG_LINHAS > 7 do table.remove(LOG_LINHAS) end
+		if LOG_LABEL then LOG_LABEL.Text = table.concat(LOG_LINHAS, "\n") end
+		if aviso then warn("[AB] " .. msg) end
+	end
+	M.log = log
+
+	local function destinoGui()
+		if gethui then
+			local ok, h = pcall(gethui)
+			if ok and h then return h end
+		end
+		return LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	end
+
+	function M.esconder(gui)
+		if not gui then return end
+		GUIAS[gui] = true
+		if not CONFIG.EsconderGui then return end
+		pcall(function()
+			local destino = destinoGui()
+			if not destino then return end
+			if syn and syn.protect_gui then pcall(syn.protect_gui, gui)
+			elseif protect_gui then pcall(protect_gui, gui) end
+			if gui.Parent ~= destino then gui.Parent = destino end
+			gui.ResetOnSpawn = false
+			gui.IgnoreGuiInset = true
+			if CONFIG.NomeFalso then gui.Name = NOMES[math.random(#NOMES)] end
+		end)
+	end
+	M.registrar = M.esconder
+
+	function M.fantasma(estado)
+		FANTASMA = estado
+		for gui in pairs(GUIAS) do
+			if gui ~= AB_GUI then pcall(function() gui.Enabled = not estado end) end
+		end
+	end
+
+	function M.mostrar(estado)
+		M.visivel = estado
+		if AB_GUI then pcall(function() AB_GUI.Enabled = estado end) end
+	end
+
+	function M.painel(estado)
+		if not AB_GUI then return end
+		M.visivel = estado
+		pcall(function() AB_GUI.Enabled = estado end)
+	end
+
+	function M.limparHist()
+		HIST.kicks = {}
+		HIST.total = 0
+		HIST.ultimo = 0
+		HIST.estado = nil
+		HIST.namecallBanido = false
+		LOG_LINHAS = {}
+		if LOG_LABEL then LOG_LABEL.Text = "" end
+	end
+
+	local function posicaoAtual()
+		local c = LocalPlayer.Character
+		local hrp = c and c:FindFirstChild("HumanoidRootPart")
+		if not hrp then return nil end
+		return { x = hrp.Position.X, y = hrp.Position.Y, z = hrp.Position.Z }
+	end
+
+	local function classificar(motivo)
+		local s = tostring(motivo)
+		local codigo = tonumber(s:match("%((%d%d%d)%)") or s:match("(%d%d%d)%s*$") or "")
+		local m = s:lower()
+		if m:find("ban") or m:find("exploit") or m:find("detect") or m:find("hack")
+			or m:find("suspeit") or m:find("anticheat") or m:find("anti cheat")
+			or m:find("adonis") then
+			return "suspeita", codigo
+		end
+		if m:find("afk") or m:find("inativ") or m:find("idle") then return "afk", codigo end
+		local chave = codigo and CODIGOS[codigo]
+		if chave then
+			if chave == "cheio" or chave == "rede" or chave == "manutencao" or chave == "conexoes" then
+				return chave, codigo
+			end
+			return "generico", codigo
+		end
+		return "generico", codigo
+	end
+
+	local function descricao(tipo, codigo)
+		if tipo == "suspeita" then return "deteccao" end
+		if tipo == "afk" then return "afk" end
+		local d = DESCRICAO[tipo]
+		if d then return codigo and ("%s (%d)"):format(d, codigo) or d end
+		return codigo and ("kick (%d)"):format(codigo) or "kick"
+	end
+
+	local function ehDetector(nome)
+		local n = tostring(nome):lower()
+		for _, p in ipairs(DETECTORES) do
+			if n:find(p, 1, true) then return true end
+		end
+		return false
+	end
+
+	local function dispararRejoin(servidorNovo)
+		if CONFIG.ScriptURL ~= "" and queue_on_teleport then
+			pcall(queue_on_teleport, ("loadstring(game:HttpGet('%s'))()"):format(CONFIG.ScriptURL))
+		end
+		local mesmo = (not servidorNovo) and game.JobId ~= ""
+		local ok = false
+		if TeleportService.TeleportAsync then
+			ok = pcall(function()
+				local opts = Instance.new("TeleportOptions")
+				if mesmo then opts.ServerInstanceId = game.JobId end
+				TeleportService:TeleportAsync(game.PlaceId, { LocalPlayer }, opts)
+			end)
+		end
+		if not ok and mesmo then
+			ok = pcall(function()
+				TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
+			end)
+		end
+		if not ok then
+			ok = pcall(function() TeleportService:Teleport(game.PlaceId, LocalPlayer) end)
+		end
+		return ok
+	end
+
+	function M.rejoin(servidorNovo)
+		if REJOINANDO then return true end
+		if os.time() - HIST.ultimo > 300 then HIST.total = 0 end
+		if HIST.total > CONFIG.MaxRejoin then
+			log(("limite de %d rejoins atingido — reentre manualmente"):format(CONFIG.MaxRejoin), true)
+			return false
+		end
+		REJOINANDO = true
+		local agora = os.clock()
+		local espera = 0
+		if agora - ULTIMO < CONFIG.Cooldown then
+			espera = math.min(CONFIG.BackoffMax, 2 * (2 ^ math.min(HIST.total, 4)))
+			servidorNovo = true
+		end
+		ULTIMO = agora
+		if espera > 0 then
+			log(("backoff: %ds antes de reentrar"):format(math.floor(espera)))
+			task.wait(espera)
+		end
+		local ok = dispararRejoin(servidorNovo)
+		task.wait(2)
+		REJOINANDO = false
+		KICKED = false
+		return ok
+	end
+
+	local function onKick(motivo)
+		if KICKED then return end
+		KICKED = true
+		local tipo, codigo = classificar(motivo)
+		HIST.total += 1
+		HIST.ultimo = os.time()
+		HIST.estado = { pos = posicaoAtual(), job = game.JobId, place = game.PlaceId, t = os.time() }
+		table.insert(HIST.kicks, 1, {
+			motivo = tostring(motivo), tipo = tipo, codigo = codigo, t = os.time(),
+		})
+		while #HIST.kicks > 25 do table.remove(HIST.kicks) end
+		local desc = descricao(tipo, codigo)
+		log(("[%s] %s"):format(desc, tostring(motivo)), true)
+		pcall(function()
+			if setclipboard then setclipboard(("[%s] %s"):format(desc, tostring(motivo))) end
+		end)
+		if tipo == "suspeita" and CONFIG.HookNamecall then
+			HIST.namecallBanido = true
+			CONFIG.HookNamecall = false
+			pcall(M.desinstalarNamecall)
+			log("namecall desarmado para a próxima entrada", true)
+		end
+		if M.aoKickar then pcall(M.aoKickar, tostring(motivo), desc) end
+		if CONFIG.AutoRejoin then
+			task.spawn(function()
+				task.wait(CONFIG.Bloquear and 0.15 or CONFIG.RejoinDelay)
+				local ok = M.rejoin(tipo == "suspeita" or tipo == "cheio" or tipo == "conexoes")
+				if not ok and CONFIG.Bloquear then
+					CONFIG.Bloquear = false
+					log("rejoin falhou — liberando o kick", true)
+				end
+			end)
+		end
+	end
+	M.onKick = onKick
+
+	local function valorSpoof(v)
+		local c = LocalPlayer.Character
+		local hrp = c and c:FindFirstChild("HumanoidRootPart")
+		if not hrp then return nil end
+		local pos = hrp.Position
+		if typeof(v) == "CFrame" then
+			if (v.Position - pos).Magnitude > 40 and v.Position.Magnitude > 200 then return hrp.CFrame end
+			return nil
+		end
+		if (v - pos).Magnitude <= 40 then return nil end
+		if v.Magnitude <= 200 then return nil end
+		return pos
+	end
+
+	local function tentarSpoof(...)
+		if not CONFIG.Spoof or OCUPADO then return nil end
+		OCUPADO = true
+		local ok, r = pcall(function(...)
+			local n = select("#", ...)
+			if n == 0 or n > 6 then return nil end
+			local out, mudou = table.pack(...), false
+			for i = 1, out.n do
+				local t = typeof(out[i])
+				if t == "Vector3" or t == "CFrame" then
+					local s = valorSpoof(out[i])
+					if s then out[i] = s mudou = true end
+				end
+			end
+			return mudou and out or nil
+		end, ...)
+		OCUPADO = false
+		return ok and r or nil
+	end
+
+	local function corpoNamecall(self, ...)
+		local metodo = getnamecallmethod()
+		if metodo == "Kick" and self == LocalPlayer then
+			onKick((...))
+			if CONFIG.AntiKick and CONFIG.Bloquear then return end
+		elseif metodo == "FireServer" then
+			if CONFIG.BloquearRemotes then
+				local nome = (typeof(self) == "Instance" and self.Name) or tostring(self)
+				if ehDetector(nome) then return end
+			end
+			if CONFIG.Spoof then
+				local out = tentarSpoof(...)
+				if out then return antigoNamecall(self, table.unpack(out, 1, out.n)) end
+			end
+		end
+		return antigoNamecall(self, ...)
+	end
+
+	local function instalarKick()
+		if not hookfunction or not CONFIG.HookKick then return false end
+		if hookKick then return true end
+		local ok = pcall(function()
+			hookKick = cclo(function(self, ...)
+				if self == LocalPlayer then
+					onKick((...))
+					if CONFIG.AntiKick and CONFIG.Bloquear then return end
+				end
+				return KICK_ORIGINAL(self, ...)
+			end)
+			hookfunction(KICK_ORIGINAL, hookKick)
+		end)
+		if not ok then hookKick = nil end
+		return ok
+	end
+
+	local function montarProxy(mt)
+		local p = setmetatable({}, {
+			__index = function(_, k)
+				if k == "__namecall" then
+					if mt.__namecall ~= hookNamecall then return mt.__namecall end
+					return antigoNamecall
+				end
+				return mt[k]
+			end,
+			__newindex = function(_, k, v) mt[k] = v end,
+		})
+		return p
+	end
+
+	local function aplicarHooksMt()
+		if not PROXY then return end
+		if rawGetRaw then
+			pcall(function()
+				getrawmetatable = cclo(function(x)
+					if x == game then return PROXY end
+					return rawGetRaw(x)
+				end)
+			end)
+		end
+		if rawGetMt then
+			pcall(function()
+				getmetatable = cclo(function(x, ...)
+					if x == game then return PROXY end
+					return rawGetMt(x, ...)
+				end)
+			end)
+		end
+		if rawSetRo then
+			pcall(function()
+				setreadonly = cclo(function(x, v)
+					if x == PROXY then return rawSetRo(PROXY_MT, v) end
+					return rawSetRo(x, v)
+				end)
+			end)
+		end
+	end
+
+	local function removerHooksMt()
+		pcall(function()
+			if rawGetRaw then getrawmetatable = rawGetRaw end
+			if rawGetMt then getmetatable = rawGetMt end
+			if rawSetRo then setreadonly = rawSetRo end
+		end)
+	end
+
+	function M.instalarNamecall()
+		if not (getnamecallmethod and rawGetRaw and rawSetRo) then return false end
+		if PROXY_MT and PROXY_MT.__namecall == hookNamecall then return true end
+		local ok = pcall(function()
+			PROXY_MT = rawGetRaw(game)
+			if not PROXY_MT then error("sem metatable") end
+			if PROXY_MT.__namecall ~= hookNamecall then
+				antigoNamecall = PROXY_MT.__namecall
+			end
+			rawSetRo(PROXY_MT, false)
+			hookNamecall = cclo(corpoNamecall)
+			PROXY_MT.__namecall = hookNamecall
+			rawSetRo(PROXY_MT, true)
+		end)
+		if not ok then
+			PROXY_MT = nil
+			return false
+		end
+		PROXY = montarProxy(PROXY_MT)
+		aplicarHooksMt()
+		CONFIG.HookNamecall = true
+		return true
+	end
+
+	function M.desinstalarNamecall()
+		pcall(function()
+			if PROXY_MT and antigoNamecall and rawSetRo then
+				rawSetRo(PROXY_MT, false)
+				PROXY_MT.__namecall = antigoNamecall
+				rawSetRo(PROXY_MT, true)
+			end
+		end)
+		removerHooksMt()
+		PROXY, PROXY_MT, hookNamecall = nil, nil, nil
+		CONFIG.HookNamecall = false
+	end
+
+	local function instalar()
+		if not CONFIG.HookKick then
+			INSTALADO = false
+			return true
+		end
+		local okKick = instalarKick()
+		if CONFIG.Spoof or CONFIG.BloquearRemotes then
+			pcall(M.instalarNamecall)
+		end
+		INSTALADO = okKick
+		return okKick
+	end
+	M.install = instalar
+
+	function M.uninstall()
+		pcall(M.desinstalarNamecall)
+		pcall(function()
+			if hookKick and hookfunction then
+				hookfunction(hookKick, KICK_ORIGINAL)
+			end
+		end)
+		hookKick = nil
+		INSTALADO = false
+	end
+
+	local function montarGui()
+		local parent = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+		if not parent then return end
+		local gui = Instance.new("ScreenGui")
+		gui.Name, gui.ResetOnSpawn, gui.DisplayOrder = "AB73", false, 2147483647
+		gui.Enabled = M.visivel
+		gui.Parent = parent
+		AB_GUI = gui
+		GUIAS[gui] = true
+
+		local frame = Instance.new("Frame")
+		frame.Size = UDim2.fromOffset(216, 306)
+		frame.Position = UDim2.fromOffset(16, 90)
+		frame.BackgroundColor3 = Color3.fromRGB(13, 15, 17)
+		frame.BorderSizePixel = 0
+		frame.Parent = gui
+		Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 6)
+
+		local titulo = Instance.new("TextLabel")
+		titulo.Size = UDim2.new(1, 0, 0, 22)
+		titulo.BackgroundColor3 = Color3.fromRGB(21, 25, 27)
+		titulo.Text = "  anti-ban v7.3"
+		titulo.Font, titulo.TextSize = Enum.Font.GothamBold, 10
+		titulo.TextColor3 = Color3.fromRGB(228, 234, 234)
+		titulo.TextXAlignment = Enum.TextXAlignment.Left
+		titulo.Parent = frame
+		Instance.new("UICorner", titulo).CornerRadius = UDim.new(0, 6)
+
+		local stats = Instance.new("TextLabel")
+		stats.Size = UDim2.new(1, -16, 0, 14)
+		stats.Position = UDim2.fromOffset(8, 24)
+		stats.BackgroundTransparency = 1
+		stats.Font, stats.TextSize = Enum.Font.Code, 9
+		stats.TextColor3 = Color3.fromRGB(110, 190, 150)
+		stats.TextXAlignment = Enum.TextXAlignment.Left
+		stats.Text = "kicks 0 · compativel"
+		stats.Parent = frame
+
+		local function toggle(textoBtn, chave, y, aoMudar)
+			local b = Instance.new("TextButton")
+			b.Size = UDim2.new(1, -16, 0, 18)
+			b.Position = UDim2.fromOffset(8, y)
+			b.BackgroundColor3 = Color3.fromRGB(23, 27, 29)
+			b.BorderSizePixel = 0
+			b.Font, b.TextSize = Enum.Font.Gotham, 10
+			b.TextXAlignment = Enum.TextXAlignment.Left
+			b.Parent = frame
+			Instance.new("UICorner", b).CornerRadius = UDim.new(0, 4)
+			local function pintar()
+				b.Text = ("  %s %s"):format(CONFIG[chave] and "●" or "○", textoBtn)
+				b.TextColor3 = CONFIG[chave] and Color3.fromRGB(120, 230, 160) or Color3.fromRGB(118, 124, 132)
+			end
+			pintar()
+			b.MouseButton1Click:Connect(function()
+				CONFIG[chave] = not CONFIG[chave]
+				pintar()
+				if aoMudar then aoMudar(CONFIG[chave], pintar) end
+			end)
+		end
+
+		toggle("Hook de kick (captura)", "HookKick", 42, function(v, pintar)
+			if v then
+				local ok = instalarKick()
+				CONFIG.HookKick = ok
+			else
+				pcall(M.uninstall)
+			end
+			pintar()
+		end)
+		toggle("Segurar o kick", "Bloquear", 62)
+		toggle("Auto-Rejoin", "AutoRejoin", 82)
+		toggle("Esconder GUI", "EsconderGui", 102)
+		toggle("Anti-AFK", "AntiAFK", 122)
+		toggle("Anti-Screenshot", "AntiScreenshot", 142)
+		toggle("Bloquear remotes suspeitos", "BloquearRemotes", 162)
+		toggle("Hook namecall", "HookNamecall", 182, function(v, pintar)
+			if v then
+				local ok = M.instalarNamecall()
+				CONFIG.HookNamecall = ok
+				HIST.namecallBanido = false
+			else
+				M.desinstalarNamecall()
+			end
+			CONFIG.HookNamecall = v
+			pintar()
+		end)
+
+		local function mini(rotulo, x, w, aoClicar)
+			local b = Instance.new("TextButton")
+			b.Size = UDim2.fromOffset(w, 18)
+			b.Position = UDim2.fromOffset(x, 206)
+			b.BackgroundColor3 = Color3.fromRGB(0, 42, 28)
+			b.BorderSizePixel = 0
+			b.Font, b.TextSize = Enum.Font.Gotham, 10
+			b.TextColor3 = Color3.fromRGB(130, 230, 170)
+			b.Text = rotulo
+			b.Parent = frame
+			Instance.new("UICorner", b).CornerRadius = UDim.new(0, 4)
+			b.MouseButton1Click:Connect(aoClicar)
+			return b
+		end
+
+		mini("rejoin", 8, 60, function() M.rejoin(true) end)
+		mini("copiar log", 72, 72, function()
+			if not setclipboard then return end
+			local t = {}
+			for _, k in ipairs(HIST.kicks) do
+				table.insert(t, ("[%s] %s"):format(descricao(k.tipo, k.codigo), k.motivo))
+			end
+			pcall(setclipboard, #t > 0 and table.concat(t, "\n") or "sem kicks")
+		end)
+		mini("limpar", 148, 60, function() M.limparHist() end)
+
+		local console = Instance.new("TextLabel")
+		console.Size = UDim2.new(1, -16, 0, 88)
+		console.Position = UDim2.fromOffset(8, 230)
+		console.BackgroundColor3 = Color3.fromRGB(8, 10, 11)
+		console.Font, console.TextSize = Enum.Font.Code, 9
+		console.TextXAlignment = Enum.TextXAlignment.Left
+		console.TextYAlignment = Enum.TextYAlignment.Top
+		console.TextWrapped = true
+		console.TextColor3 = Color3.fromRGB(150, 200, 175)
+		console.Parent = frame
+		Instance.new("UICorner", console).CornerRadius = UDim.new(0, 4)
+		LOG_LABEL = console
+
+		task.spawn(function()
+			while gui.Parent do
+				local modo = CONFIG.HookNamecall and "nc" or (CONFIG.HookKick and "kick" or "compativel")
+				stats.Text = ("kicks %d · %s · %ds"):format(HIST.total, modo, math.floor(os.clock() - CRIADO))
+				task.wait(1)
+			end
+		end)
+	end
+
+	task.spawn(function()
+		while true do
+			task.wait(3)
+			if CONFIG.HookKick then
+				local ok, atual = pcall(function() return LocalPlayer.Kick end)
+				if ok and hookKick and atual ~= hookKick then
+					hookKick = nil
+					pcall(instalarKick)
+				end
+			end
+			if CONFIG.HookNamecall and PROXY_MT and PROXY_MT.__namecall ~= hookNamecall then
+				pcall(M.instalarNamecall)
+			end
+		end
+	end)
+
+	task.spawn(function()
+		while true do
+			task.wait(2)
+			if not LocalPlayer:FindFirstChildOfClass("PlayerGui") then
+				onKick("PlayerGui removida")
+				return
+			end
+		end
+	end)
+
+	pcall(function()
+		LocalPlayer.AncestryChanged:Connect(function(_, parent)
+			if not parent then onKick("removido do DataModel") end
+		end)
+	end)
+
+	pcall(function()
+		LocalPlayer.Idled:Connect(function()
+			if not CONFIG.AntiAFK then return end
+			pcall(function()
+				VirtualUser:CaptureController()
+				VirtualUser:ClickButton2(Vector2.new())
+			end)
+		end)
+	end)
+
+	task.spawn(function()
+		while true do
+			task.wait(40)
+			if CONFIG.AntiAFK then
+				pcall(function()
+					VirtualUser:CaptureController()
+					VirtualUser:ClickButton2(Vector2.new())
+				end)
+			end
+		end
+	end)
+
+	task.spawn(function()
+		local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+		local hud = pg and pg:WaitForChild("ScreenshotHud", 20)
+		if not hud then return end
+		local function checar()
+			if not CONFIG.AntiScreenshot then return end
+			local ativo = false
+			pcall(function() ativo = hud.Enabled and hud.Visible end)
+			if ativo then
+				for gui in pairs(GUIAS) do pcall(function() gui.Enabled = false end) end
+			elseif not FANTASMA then
+				M.mostrar(M.visivel)
+			end
+		end
+		pcall(function() hud:GetPropertyChangedSignal("Enabled"):Connect(checar) end)
+		pcall(function() hud:GetPropertyChangedSignal("Visible"):Connect(checar) end)
+	end)
+
+	task.spawn(function()
+		pcall(montarGui)
+	end)
+end
+
+for _, nome in ipairs({ "install", "uninstall", "rejoin", "esconder", "fantasma", "mostrar", "registrar", "painel", "limparHist", "log", "instalarNamecall", "desinstalarNamecall" }) do
+	if type(AB[nome]) ~= "function" then AB[nome] = function() end end
+end
+if type(AB.Config) ~= "table" then AB.Config = {} end
+
+pcall(AB.mostrar, false)
+
+-- ===== Abertura: disparo antecipado =====
+local DADOS
+local aberturaAsas
+local aberturaRodando, aberturaFeita = false, false
+
+task.spawn(function()
+	while not DADOS do task.wait(0.1) end
+	if aberturaAsas and not aberturaRodando then
+		aberturaRodando = true
+		pcall(aberturaAsas)
+		aberturaFeita = true
+	end
+end)
+
+-- ===== Configuração =====
+local cfg = {
+	ESP = false, AimbotMode = "None", FOV = false,
+	FOVSize = 100, FOVPos = 0, SafeTeam = false,
+	LEDActive = false, LEDSpeed = 1,
+	TargetPart = "Head",
+	Transp = false,
+	R = 0, G = 0, B = 0,
+	Spin = false,
+	NpcESP = false, NpcAimbotMode = "None", NpcFOV = false,
+	NpcTarget = "Head", NpcDist = 500,
+	CarESP = false, CarDist = 1000,
+	SpeedOn = false, Speed = 50,
+	TpDist = 9,
+	AntiKick = true, AntiAFK = true, AutoReconnect = true,
+	AntiScreenshot = true, AntiDetector = true,
+	Stealth = false, God = false, MaxProt = true, Fantasma = false,
+	_rejoining = false,
+	ChCaixa = true, ChVida = true, ChNome = true,
+	ChChapeu = true, ChParticulas = true, ChSombra = true, ChDist = 500,
+}
+
+if LEVE then
+	cfg.ChParticulas = false
+	cfg.ChSombra = false
+	cfg.ChDist = 300
+	cfg.FOVSize = 80
+	cfg.CarDist = 500
+end
+
+-- ===== Paleta =====
+local VERDE = Color3.fromRGB(0, 255, 150)
+local CIANO = Color3.fromRGB(0, 220, 255)
+local ROXO = Color3.fromRGB(170, 100, 255)
+local ROSA = Color3.fromRGB(255, 50, 120)
+local AMARELO = Color3.fromRGB(255, 210, 80)
+local FUNDO = Color3.fromRGB(5, 10, 14)
+local PAINEL = Color3.fromRGB(12, 20, 24)
+local PAINEL_ON = Color3.fromRGB(0, 40, 26)
+local APAGADO = Color3.fromRGB(90, 130, 115)
+local LARG, ALT = 600, 420
+local BASE_R, BASE_G, BASE_B = 0, 255, 70
+
+-- ===== Auxiliares =====
+local function criar(classe, props, pai)
+	local obj = Instance.new(classe)
+	for k, v in pairs(props) do
+		pcall(function() obj[k] = v end)
+	end
+	obj.Parent = pai
+	return obj
+end
+
+local function canto(pai, r)
+	criar("UICorner", { CornerRadius = UDim.new(0, r or 8) }, pai)
+end
+
+local function borda(pai, cor, esp, transp)
+	return criar("UIStroke", {
+		Color = cor, Thickness = esp, Transparency = transp or 0,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	}, pai)
+end
+
+local function texto(pai, txt, pos, tam, cor, tamanho, extra)
+	local l = criar("TextLabel", {
+		BackgroundTransparency = 1, Text = txt, Position = pos, Size = tam,
+		TextColor3 = cor, TextSize = tamanho, Font = Enum.Font.Code,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, pai)
+	for k, v in pairs(extra or {}) do
+		pcall(function() l[k] = v end)
+	end
+	return l
+end
+
+local function botao(pai, txt, pos, tam, tamanho)
+	local b = criar("TextButton", {
+		Text = txt, Position = pos, Size = tam, BackgroundColor3 = PAINEL,
+		AutoButtonColor = false, Font = Enum.Font.Code, TextSize = tamanho or 12,
+		TextColor3 = APAGADO,
+	}, pai)
+	canto(b, 6)
+	return b
+end
+
+local SIMBOLOS = "01{}[]<>/\\;=+*#$%&?!ABCDEF"
+local function simbolo()
+	local i = math.random(#SIMBOLOS)
+	return SIMBOLOS:sub(i, i)
+end
+
+local function coluna()
+	local t = {}
+	for i = 1, 12 do t[i] = simbolo() end
+	return table.concat(t, "\n")
+end
+
+local function corReal()
+	return Color3.fromRGB(
+		math.max(0, BASE_R - cfg.R),
+		math.max(0, BASE_G - cfg.G),
+		math.max(0, BASE_B - cfg.B)
+	)
+end
+
+-- ===== Limpeza de execuções anteriores =====
+local function limparAntigos()
+	local pastas = { playerGui }
+	if gethui then
+		local ok, h = pcall(gethui)
+		if ok and h then table.insert(pastas, h) end
+	end
+	for _, pasta in ipairs(pastas) do
+		for _, f in ipairs(pasta:GetChildren()) do
+			if f:IsA("ScreenGui") and (f:GetAttribute("NovaCLI") or f.Name == "LauncherCLI" or f.Name == "AberturaAsas") then
+				f:Destroy()
+			end
+		end
+	end
+end
+pcall(limparAntigos)
+
+-- ===== Janela =====
+local gui = criar("ScreenGui", {
+	Name = "LauncherCLI", ResetOnSpawn = false, IgnoreGuiInset = true,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 50,
+}, playerGui)
+gui:SetAttribute("NovaCLI", true)
+AB.esconder(gui)
+task.wait(0.05)
+
+local janela = criar("Frame", {
+	AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.55),
+	Size = UDim2.fromOffset(LARG, ALT), BackgroundColor3 = FUNDO,
+	BackgroundTransparency = 0.05, ClipsDescendants = true, Visible = false, Active = true,
+}, gui)
+canto(janela, 8)
+
+local contorno = borda(janela, Color3.new(1, 1, 1), 2)
+criar("UIGradient", {
+	Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, VERDE),
+		ColorSequenceKeypoint.new(0.5, CIANO),
+		ColorSequenceKeypoint.new(1, ROXO),
+	}),
+}, contorno)
+
+local function escalaIdeal()
+	local v = cam().ViewportSize
+	return math.min(1.25, v.X * 0.9 / LARG, v.Y * 0.85 / ALT)
+end
+local escala = criar("UIScale", { Scale = escalaIdeal() }, janela)
+
+local chuva = {}
+local QCHUVA = LEVE and 8 or 17
+for i = 1, QCHUVA do
+	local x, y = 6 + (i - 1) * ((LARG - 20) / math.max(1, QCHUVA - 1)), math.random(-180, 320)
+	local label = texto(janela, coluna(), UDim2.fromOffset(x, y), UDim2.fromOffset(14, 160),
+		VERDE, 12, { TextTransparency = 0.88, ZIndex = 0 })
+	chuva[i] = { label = label, x = x, y = y, vel = math.random(15, 45) }
+	if i % 4 == 0 then task.wait(0.02) end
+end
+
+local scan = criar("Frame", {
+	Size = UDim2.new(1, 0, 0, 2), BackgroundColor3 = VERDE,
+	BackgroundTransparency = 0.78, BorderSizePixel = 0, ZIndex = 6,
+}, janela)
+TweenService:Create(scan, TweenInfo.new(5, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut, -1),
+	{ Position = UDim2.fromOffset(0, ALT) }):Play()
+
+-- ===== Barra de título =====
+local barra = criar("Frame", {
+	Size = UDim2.new(1, 0, 0, 42), BackgroundColor3 = PAINEL,
+	BackgroundTransparency = 0.15, BorderSizePixel = 0, Active = true,
+}, janela)
+
+local TITULO = "> " .. NOME
+local DESVIO = { -2, 2, 0 }
+local camadas = {}
+for i, cor in ipairs({ ROSA, CIANO, VERDE }) do
+	camadas[i] = texto(barra, TITULO, UDim2.fromOffset(14 + DESVIO[i], 0),
+		UDim2.new(0, 220, 1, 0), cor, 20, { ZIndex = i })
+end
+
+local status = texto(barra, "FPS -- | 00:00:00", UDim2.new(1, -220, 0, 0), UDim2.new(0, 150, 1, 0),
+	APAGADO, 12, { TextXAlignment = Enum.TextXAlignment.Right })
+
+local minimizar = botao(barra, "_", UDim2.new(1, -40, 0, 6), UDim2.fromOffset(30, 30), 16)
+borda(minimizar, VERDE, 1, 0.5)
+local icone = botao(gui, ">_", UDim2.new(0.5, -24, 0, 50), UDim2.fromOffset(48, 48), 16)
+borda(icone, CIANO, 2)
+icone.Visible = false
+
+minimizar.Activated:Connect(function()
+	janela.Visible, icone.Visible = false, true
+end)
+icone.Activated:Connect(function()
+	janela.Visible, icone.Visible = true, false
+end)
+
+-- ===== Abas =====
+local barraAbas = criar("Frame", {
+	Position = UDim2.fromOffset(8, 48), Size = UDim2.new(1, -16, 0, 26),
+	BackgroundTransparency = 1,
+}, janela)
+criar("UIListLayout", {
+	FillDirection = Enum.FillDirection.Horizontal,
+	Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder,
+}, barraAbas)
+
+local area = criar("Frame", {
+	Position = UDim2.fromOffset(8, 82), Size = UDim2.new(0, 340, 1, -128),
+	BackgroundTransparency = 1,
+}, janela)
+
+local paginas, abas = {}, {}
+
+local function criarPagina(chave)
+	local p = criar("ScrollingFrame", {
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0,
+		ScrollBarThickness = 2, ScrollBarImageColor3 = VERDE,
+		CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollingDirection = Enum.ScrollingDirection.Y, Visible = false, Active = true,
+	}, area)
+	criar("UIListLayout", {
+		Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder,
+	}, p)
+	paginas[chave] = p
+	return p
+end
+
+local ordemAba = 0
+local function abrirAba(chave)
+	for k, p in pairs(paginas) do p.Visible = (k == chave) end
+	for k, dados in pairs(abas) do
+		local ativo = (k == chave)
+		dados.btn.TextColor3 = ativo and VERDE or APAGADO
+		dados.traco.Color = ativo and VERDE or APAGADO
+		dados.traco.Transparency = ativo and 0.2 or 0.85
+		dados.btn.BackgroundColor3 = ativo and PAINEL_ON or PAINEL
+	end
+end
+
+local function addAba(chave, rotulo)
+	ordemAba += 1
+	local b = botao(barraAbas, rotulo, UDim2.new(), UDim2.fromOffset(104, 26), 11)
+	b.LayoutOrder = ordemAba
+	local traco = borda(b, APAGADO, 1, 0.85)
+	abas[chave] = { btn = b, traco = traco }
+	local p = criarPagina(chave)
+	b.Activated:Connect(function() abrirAba(chave) end)
+	return p
+end
+
+local pVis = addAba("vis", "VISUAL")
+local pBot = addAba("bot", "BOT")
+local pExt = addAba("ext", "EXTRAS")
+local pAju = addAba("aju", "AJUSTES")
+local pFun = addAba("fun", "FUNÇÕES")
+task.wait(0.05)
+
+-- ===== Console =====
+local painel = criar("Frame", {
+	Position = UDim2.fromOffset(356, 82), Size = UDim2.new(1, -364, 1, -128),
+	BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.35,
+}, janela)
+canto(painel, 8)
+borda(painel, VERDE, 1, 0.78)
+
+local console = criar("ScrollingFrame", {
+	Position = UDim2.fromOffset(8, 8), Size = UDim2.new(1, -16, 1, -50),
+	BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 2,
+	ScrollBarImageColor3 = VERDE, CanvasSize = UDim2.new(),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y,
+}, painel)
+criar("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, console)
+
+local linhas, ordem, filaLog, digitando = {}, 0, {}, false
+
+local function log(msg, cor)
+	table.insert(filaLog, { msg, cor })
+	if digitando then return end
+	digitando = true
+	task.spawn(function()
+		while #filaLog > 0 do
+			local item = table.remove(filaLog, 1)
+			local txt = item[1]
+			ordem += 1
+			local l = texto(console, txt, UDim2.new(), UDim2.new(1, -6, 0, 0), item[2], 12, {
+				AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true,
+				LayoutOrder = ordem, MaxVisibleGraphemes = 0,
+			})
+			table.insert(linhas, l)
+			if #linhas > 60 then table.remove(linhas, 1):Destroy() end
+			local n = utf8.len(txt) or #txt
+			for i = 1, n do
+				l.MaxVisibleGraphemes = i
+				task.wait(0.005)
+			end
+			l.MaxVisibleGraphemes = -1
+			RunService.Heartbeat:Wait()
+			console.CanvasPosition = Vector2.new(0, console.AbsoluteCanvasSize.Y)
+		end
+		digitando = false
+	end)
+end
+
+local entrada = criar("TextBox", {
+	Position = UDim2.new(0, 8, 1, -38), Size = UDim2.new(1, -16, 0, 28),
+	BackgroundColor3 = PAINEL, Text = "", PlaceholderText = "> digite 'help'",
+	PlaceholderColor3 = APAGADO, TextColor3 = VERDE, Font = Enum.Font.Code,
+	TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false,
+}, painel)
+canto(entrada, 6)
+borda(entrada, VERDE, 1, 0.7)
+criar("UIPadding", { PaddingLeft = UDim.new(0, 10) }, entrada)
+task.wait(0.05)
+
+-- ===== FOV =====
+local fovFrame = criar("Frame", {
+	AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1,
+	Size = UDim2.fromOffset(200, 200), Visible = false, ZIndex = 40,
+}, gui)
+criar("UICorner", { CornerRadius = UDim.new(1, 0) }, fovFrame)
+local fovStroke = borda(fovFrame, VERDE, 1.5, 0.3)
+
+local COL_VIS = Color3.fromRGB(0, 255, 150)
+local temDrawing = (type(Drawing) == "table" and Drawing.new ~= nil)
+
+local function getPrecisePart(char, parte)
+	if parte == "Head" then return char:FindFirstChild("Head")
+	elseif parte == "Torso" then return char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")
+	elseif parte == "RightArm" then return char:FindFirstChild("RightUpperArm") or char:FindFirstChild("Right Arm")
+	elseif parte == "LeftArm" then return char:FindFirstChild("LeftUpperArm") or char:FindFirstChild("Left Arm")
+	elseif parte == "Legs" then return char:FindFirstChild("RightUpperLeg") or char:FindFirstChild("Right Leg") end
+	return nil
+end
+
+-- =========================================================
+-- ===== ESP PRINCIPAL: CHAPÉU =============================
+-- =========================================================
+local CH = {
+	Radius = 0.8, Height = 1.3, Segments = LEVE and 10 or 20, Speed = 0.35, OffsetY = 0.25,
+	Transparency = 0.25,
+	ParticleCount = 14, ParticleSpeed = 1.6, ParticleRiseSpeed = 0.9,
+	ParticleRadius = 3.0, ParticleRimCount = 10,
+	ShadowStrength = 0.5, ShadowOffsetX = 1, ShadowOffsetY = 3,
+	TextSize = 14, LightingRate = 0.4,
+	BoxColor = Color3.new(1, 1, 1), NameColor = Color3.new(1, 1, 1),
+}
+
+local Camera = cam()
+local objetosCh, cacheLuz = {}, {}
+local paramsRaio = RaycastParams.new()
+paramsRaio.FilterType = Enum.RaycastFilterType.Exclude
+local conexaoCh, conexaoEntradaCh, conexaoSaidaCh
+
+local function novoDrawing(classe, props)
+	local obj = Drawing.new(classe)
+	for k, v in pairs(props) do obj[k] = v end
+	return obj
+end
+
+local function fatorLuz(alvo, char, cabeca, agora)
+	local cache = cacheLuz[alvo]
+	if cache and (agora - cache.tempo) < CH.LightingRate then
+		return cache.fator, cache.coberto
+	end
+	local hora = Lighting.ClockTime
+	local fatorDia = 0
+	if hora >= 5 and hora <= 19 then
+		fatorDia = math.sin((hora - 5) / 14 * math.pi)
+	end
+	paramsRaio.FilterDescendantsInstances = { char }
+	local resultado = workspace:Raycast(cabeca.Position + Vector3.new(0, 10, 0), Vector3.new(0, 300, 0), paramsRaio)
+	local coberto = resultado ~= nil
+	local ceuVis = (coberto and 0.25 or 1) * fatorDia
+	local fator = math.clamp(fatorDia * 0.6 + ceuVis * 0.4, 0.25, 1)
+	cacheLuz[alvo] = { fator = fator, coberto = coberto, tempo = agora }
+	return fator, coberto
+end
+
+local function criarParticulas(esp)
+	if esp.Particles then return end
+	esp.Particles, esp.ParticleHalos = {}, {}
+	local total = CH.ParticleCount + CH.ParticleRimCount
+	for i = 1, total do
+		esp.ParticleHalos[i] = novoDrawing("Circle", {
+			Visible = false, Filled = true, Thickness = 1,
+			Transparency = 0.7, Radius = CH.ParticleRadius * 1.8,
+			Color = Color3.new(1, 1, 1),
+		})
+		esp.Particles[i] = novoDrawing("Circle", {
+			Visible = false, Filled = true, Thickness = 1,
+			Transparency = 0.3, Radius = CH.ParticleRadius,
+			Color = Color3.new(1, 1, 1),
+		})
+	end
+end
+
+local function criarChapeu(alvo)
+	if alvo == player or objetosCh[alvo] then return end
+	local esp = {}
+
+	esp.BoxOutline = novoDrawing("Square", { Visible = false, Filled = false, Thickness = 3, Color = Color3.new(0, 0, 0) })
+	esp.Box = novoDrawing("Square", { Visible = false, Filled = false, Thickness = 1, Color = CH.BoxColor })
+	esp.HealthBg = novoDrawing("Square", { Visible = false, Filled = true, Color = Color3.new(0, 0, 0), Thickness = 1 })
+	esp.HealthBar = novoDrawing("Square", { Visible = false, Filled = true, Thickness = 1 })
+	esp.Name = novoDrawing("Text", { Visible = false, Center = true, Outline = true, Size = CH.TextSize, Color = CH.NameColor, Font = 2 })
+
+	esp.ShadowBase = novoDrawing("Square", {
+		Visible = false, Filled = true, Thickness = 1,
+		Color = Color3.new(0, 0, 0), Transparency = 0.6,
+	})
+	esp.ShadowTriangles = {}
+	for i = 1, CH.Segments do
+		esp.ShadowTriangles[i] = novoDrawing("Triangle", {
+			Visible = false, Filled = true, Thickness = 1,
+			Transparency = 0.6, Color = Color3.new(0, 0, 0),
+		})
+	end
+	esp.HatTriangles = {}
+	for i = 1, CH.Segments do
+		esp.HatTriangles[i] = novoDrawing("Triangle", {
+			Visible = false, Filled = true, Thickness = 1,
+			Transparency = CH.Transparency,
+		})
+	end
+	if not LEVE then
+		esp.HatRim = {}
+		for i = 1, CH.Segments do
+			esp.HatRim[i] = novoDrawing("Line", { Visible = false, Thickness = 2, Transparency = 0.9 })
+		end
+	end
+	esp.TipGlow = novoDrawing("Circle", {
+		Visible = false, Filled = true, Thickness = 1,
+		Color = Color3.new(1, 1, 1), Transparency = 0.4, Radius = 3,
+	})
+	objetosCh[alvo] = esp
+end
+
+local function esconderChapeu(esp)
+	esp.ShadowBase.Visible = false
+	esp.TipGlow.Visible = false
+	for i = 1, CH.Segments do
+		esp.HatTriangles[i].Visible = false
+		if esp.HatRim then esp.HatRim[i].Visible = false end
+		esp.ShadowTriangles[i].Visible = false
+	end
+	if esp.Particles then
+		for i = 1, #esp.Particles do
+			esp.Particles[i].Visible = false
+			esp.ParticleHalos[i].Visible = false
+		end
+	end
+end
+
+local function definirVisivel(esp, estado)
+	esp.BoxOutline.Visible = estado
+	esp.Box.Visible = estado
+	esp.HealthBg.Visible = estado
+	esp.HealthBar.Visible = estado
+	esp.Name.Visible = estado
+	if not estado then esconderChapeu(esp) end
+end
+
+local function removerChapeu(alvo)
+	local esp = objetosCh[alvo]
+	if not esp then return end
+	esp.BoxOutline:Remove()
+	esp.Box:Remove()
+	esp.HealthBg:Remove()
+	esp.HealthBar:Remove()
+	esp.Name:Remove()
+	esp.ShadowBase:Remove()
+	esp.TipGlow:Remove()
+	for i = 1, CH.Segments do
+		esp.HatTriangles[i]:Remove()
+		if esp.HatRim then esp.HatRim[i]:Remove() end
+		esp.ShadowTriangles[i]:Remove()
+	end
+	if esp.Particles then
+		for i = 1, #esp.Particles do
+			esp.Particles[i]:Remove()
+			esp.ParticleHalos[i]:Remove()
+		end
+	end
+	objetosCh[alvo] = nil
+	cacheLuz[alvo] = nil
+end
+
+-- CORRIGIDO: eixo X único (centro da cabeça) + largura projetada real
+local function limitesChar(char, cabeca)
+	local ok, cf, tamanho = pcall(function()
+		return char:GetBoundingBox()
+	end)
+	if not ok or not cf then return nil end
+
+	local meioY = tamanho.Y * 0.5
+	local topo = cf.Position + Vector3.new(0, meioY + 0.2, 0)
+	local pe = cf.Position - Vector3.new(0, meioY, 0)
+
+	local topoTela = Camera:WorldToViewportPoint(topo)
+	local peTela = Camera:WorldToViewportPoint(pe)
+	if topoTela.Z <= 0 or peTela.Z <= 0 then return nil end
+
+	local minY = math.min(topoTela.Y, peTela.Y)
+	local maxY = math.max(topoTela.Y, peTela.Y)
+	local altura = maxY - minY
+	if altura < 3 then return nil end
+
+	local cx = (topoTela.X + peTela.X) * 0.5
+	if cabeca then
+		local cabecaTela = Camera:WorldToViewportPoint(cabeca.Position)
+		if cabecaTela.Z > 0 then cx = cabecaTela.X end
+	end
+
+	local largura = altura * 0.5
+	local dir = Camera:WorldToViewportPoint(cf.Position + Vector3.new(tamanho.X * 0.5, 0, 0))
+	local esq = Camera:WorldToViewportPoint(cf.Position - Vector3.new(tamanho.X * 0.5, 0, 0))
+	if dir.Z > 0 and esq.Z > 0 then
+		local real = math.abs(dir.X - esq.X)
+		if real > 2 then largura = math.clamp(real, altura * 0.35, altura * 0.75) end
+	end
+
+	return cx - largura * 0.5, minY, cx + largura * 0.5, maxY, cx
+end
+
+local quadroCh = 0
+local function loopChapeu()
+	Camera = cam()
+	if not Camera then return end
+	quadroCh += 1
+	if LEVE and quadroCh % 2 == 0 then return end
+	local agora = tick()
+	local matizBase = (agora * CH.Speed) % 1
+
+	for alvo, esp in pairs(objetosCh) do
+		local char = alvo.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		local cabeca = char and char:FindFirstChild("Head")
+
+		if not (char and hum and root and cabeca and hum.Health > 0) then
+			definirVisivel(esp, false)
+			continue
+		end
+		if (Camera.CFrame.Position - root.Position).Magnitude > cfg.ChDist then
+			definirVisivel(esp, false)
+			continue
+		end
+
+		local minX, minY, maxX, maxY, cx = limitesChar(char, cabeca)
+		if not minX then
+			definirVisivel(esp, false)
+			continue
+		end
+		local largura = maxX - minX
+		local altura = maxY - minY
+
+		if cfg.ChCaixa then
+			esp.BoxOutline.Position = Vector2.new(minX, minY)
+			esp.BoxOutline.Size = Vector2.new(largura, altura)
+			esp.BoxOutline.Visible = true
+			esp.Box.Position = Vector2.new(minX, minY)
+			esp.Box.Size = Vector2.new(largura, altura)
+			esp.Box.Color = CH.BoxColor
+			esp.Box.Visible = true
+		else
+			esp.BoxOutline.Visible = false
+			esp.Box.Visible = false
+		end
+
+		if cfg.ChVida then
+			local pct = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+			local barraLarg = 3
+			local barraX = minX - barraLarg - 4
+			local preenchido = altura * pct
+			esp.HealthBg.Position = Vector2.new(barraX - 1, minY - 1)
+			esp.HealthBg.Size = Vector2.new(barraLarg + 2, altura + 2)
+			esp.HealthBg.Visible = true
+			esp.HealthBar.Position = Vector2.new(barraX, maxY - preenchido)
+			esp.HealthBar.Size = Vector2.new(barraLarg, preenchido)
+			esp.HealthBar.Color = Color3.fromHSV(pct * 0.33, 1, 1)
+			esp.HealthBar.Visible = true
+		else
+			esp.HealthBg.Visible = false
+			esp.HealthBar.Visible = false
+		end
+
+		if cfg.ChNome then
+			esp.Name.Text = alvo.DisplayName ~= "" and alvo.DisplayName or alvo.Name
+			esp.Name.Position = Vector2.new(cx, minY - CH.TextSize - 4)
+			esp.Name.Visible = true
+		else
+			esp.Name.Visible = false
+		end
+
+		if cfg.ChChapeu then
+			local largCabeca = math.max(cabeca.Size.X, cabeca.Size.Z)
+			if largCabeca < 0.1 then
+				esconderChapeu(esp)
+				continue
+			end
+
+			local raio = largCabeca * CH.Radius
+			local alturaChapeu = cabeca.Size.Y * CH.Height
+			local olhar = cabeca.CFrame.LookVector
+			local plano = Vector3.new(olhar.X, 0, olhar.Z)
+			if plano.Magnitude < 0.01 then plano = Vector3.new(0, 0, -1) end
+			local base = cabeca.Position + Vector3.new(0, cabeca.Size.Y * 0.5 + CH.OffsetY, 0)
+			local baseCF = CFrame.lookAt(base, base + plano.Unit, Vector3.new(0, 1, 0))
+			local pontaMundo = base + Vector3.new(0, alturaChapeu, 0)
+			local pontaTela, pontaVisivel = Camera:WorldToViewportPoint(pontaMundo)
+
+			if pontaTela.Z > 0 and pontaVisivel then
+				local ponta2D = Vector2.new(pontaTela.X, pontaTela.Y)
+				local anel, anelOk = {}, true
+				for i = 1, CH.Segments do
+					local ang = (i / CH.Segments) * math.pi * 2
+					local off = Vector3.new(math.cos(ang) * raio, 0, math.sin(ang) * raio)
+					local mundo = base + baseCF:VectorToWorldSpace(off)
+					local sp = Camera:WorldToViewportPoint(mundo)
+					if sp.Z <= 0 then anelOk = false break end
+					anel[i] = Vector2.new(sp.X, sp.Y)
+				end
+
+				if anelOk then
+					-- CORRIGIDO: ancora o anel + a ponta no mesmo eixo da caixa
+					local somaX = 0
+					for i = 1, CH.Segments do somaX += anel[i].X end
+					local desvioX = cx - (somaX / CH.Segments)
+					if math.abs(desvioX) > 0.5 then
+						for i = 1, CH.Segments do
+							anel[i] = Vector2.new(anel[i].X + desvioX, anel[i].Y)
+						end
+						ponta2D = Vector2.new(ponta2D.X + desvioX, ponta2D.Y)
+					end
+
+					local fator, coberto = fatorLuz(alvo, char, cabeca, agora)
+					local forcaSombra = CH.ShadowStrength * fator
+					local escalaSombra = coberto and 0.4 or 1
+					local desloc = Vector2.new(CH.ShadowOffsetX * escalaSombra, CH.ShadowOffsetY * escalaSombra)
+
+					for i = 1, CH.Segments do
+						local prox = (i % CH.Segments) + 1
+						if cfg.ChSombra then
+							local sh = esp.ShadowTriangles[i]
+							sh.PointA = ponta2D + desloc
+							sh.PointB = anel[i] + desloc
+							sh.PointC = anel[prox] + desloc
+							sh.Color = Color3.new(0, 0, 0)
+							sh.Transparency = 1 - forcaSombra * 0.55
+							sh.Visible = true
+						else
+							esp.ShadowTriangles[i].Visible = false
+						end
+					end
+
+					for i = 1, CH.Segments do
+						local prox = (i % CH.Segments) + 1
+						local matiz = (matizBase + (i / CH.Segments)) % 1
+						local cor = Color3.fromHSV(matiz, 0.9, 1)
+
+						local tri = esp.HatTriangles[i]
+						tri.PointA = ponta2D
+						tri.PointB = anel[i]
+						tri.PointC = anel[prox]
+						tri.Color = cor
+						tri.Transparency = CH.Transparency
+						tri.Visible = true
+
+						if esp.HatRim then
+							local rim = esp.HatRim[i]
+							rim.From = anel[i]
+							rim.To = anel[prox]
+							rim.Color = cor
+							rim.Visible = true
+						end
+					end
+
+					if cfg.ChSombra then
+						local minRx, maxRx = math.huge, -math.huge
+						local minRy, maxRy = math.huge, -math.huge
+						for _, p in ipairs(anel) do
+							if p.X < minRx then minRx = p.X end
+							if p.X > maxRx then maxRx = p.X end
+							if p.Y < minRy then minRy = p.Y end
+							if p.Y > maxRy then maxRy = p.Y end
+						end
+						local largBase = maxRx - minRx
+						local centroRx = (minRx + maxRx) * 0.5
+						local centroRy = (minRy + maxRy) * 0.5
+						esp.ShadowBase.Position = Vector2.new(centroRx - largBase * 0.5, centroRy - 1)
+						esp.ShadowBase.Size = Vector2.new(largBase, 2.5)
+						esp.ShadowBase.Color = Color3.new(0, 0, 0)
+						esp.ShadowBase.Transparency = 1 - forcaSombra * 0.5
+						esp.ShadowBase.Visible = true
+					else
+						esp.ShadowBase.Visible = false
+					end
+
+					esp.TipGlow.Position = ponta2D
+					esp.TipGlow.Transparency = 0.35 + math.sin(agora * 3) * 0.15
+					esp.TipGlow.Radius = 3
+					esp.TipGlow.Visible = true
+
+					if cfg.ChParticulas then
+						if not esp.Particles then criarParticulas(esp) end
+						local total = #esp.Particles
+						for i = 1, total do
+							local p = esp.Particles[i]
+							local halo = esp.ParticleHalos[i]
+							local daBorda = i > CH.ParticleCount
+							local idx, count
+							if daBorda then
+								idx = i - CH.ParticleCount
+								count = CH.ParticleRimCount
+							else
+								idx = i
+								count = CH.ParticleCount
+							end
+							local fase = idx / count
+							local ang = (agora * CH.ParticleSpeed + fase * math.pi * 2) % (math.pi * 2)
+							local subida = (agora * CH.ParticleRiseSpeed + fase * 3) % 1
+							local espiral = fase * math.pi * 2
+							local off
+							if daBorda then
+								off = Vector3.new(
+									math.cos(ang) * raio * 1.15,
+									math.sin(ang * 2 + espiral) * alturaChapeu * 0.15 + alturaChapeu * 0.05,
+									math.sin(ang) * raio * 1.15
+								)
+							else
+								off = Vector3.new(
+									math.cos(ang + espiral) * raio * (0.35 + subida * 0.55),
+									subida * alturaChapeu * 1.35,
+									math.sin(ang + espiral) * raio * (0.35 + subida * 0.55)
+								)
+							end
+							local mundo = base + baseCF:VectorToWorldSpace(off)
+							local sp, naTela = Camera:WorldToViewportPoint(mundo)
+							if sp.Z > 0 and naTela then
+								local matiz = (matizBase + fase) % 1
+								local cor = Color3.fromHSV(matiz, 0.8, 1)
+								local tela = Vector2.new(sp.X + desvioX, sp.Y)
+								halo.Position = tela
+								halo.Color = cor
+								halo.Transparency = 0.55 + subida * 0.35
+								halo.Radius = math.max(1, (CH.ParticleRadius * 1.9) * (1 - subida * 0.55))
+								halo.Visible = true
+								p.Position = tela
+								p.Color = cor
+								p.Transparency = 0.15 + subida * 0.6
+								p.Radius = math.max(0.6, CH.ParticleRadius * (1 - subida * 0.65))
+								p.Visible = true
+							else
+								p.Visible = false
+								halo.Visible = false
+							end
+						end
+					elseif esp.Particles then
+						for i = 1, #esp.Particles do
+							esp.Particles[i].Visible = false
+							esp.ParticleHalos[i].Visible = false
+						end
+					end
+				else
+					esconderChapeu(esp)
+				end
+			else
+				esconderChapeu(esp)
+			end
+		else
+			esconderChapeu(esp)
+		end
+	end
+end
+
+local function iniciarChapeu()
+	if not temDrawing then
+		log("[x] esp precisa de Drawing", ROSA)
+		cfg.ESP = false
+		return
+	end
+	if conexaoCh then return end
+	Camera = cam()
+	conexaoEntradaCh = Players.PlayerAdded:Connect(function(alvo)
+		if cfg.ESP then pcall(criarChapeu, alvo) end
+	end)
+	conexaoSaidaCh = Players.PlayerRemoving:Connect(function(alvo) pcall(removerChapeu, alvo) end)
+	conexaoCh = RunService.RenderStepped:Connect(loopChapeu)
+	task.spawn(function()
+		local MAX_ESP = LEVE and 18 or 60
+		local n = 0
+		for _, alvo in ipairs(Players:GetPlayers()) do
+			if not cfg.ESP then break end
+			if alvo ~= player and n < MAX_ESP and not objetosCh[alvo] then
+				n += 1
+				pcall(criarChapeu, alvo)
+				task.wait(LEVE and 0.14 or 0.06)
+			end
+		end
+		if cfg.ESP then log("[OK] esp armado em " .. n .. " jogadores", VERDE) end
+	end)
+end
+
+local function pararChapeu()
+	if conexaoCh then conexaoCh:Disconnect() conexaoCh = nil end
+	if conexaoEntradaCh then conexaoEntradaCh:Disconnect() conexaoEntradaCh = nil end
+	if conexaoSaidaCh then conexaoSaidaCh:Disconnect() conexaoSaidaCh = nil end
+	for alvo in pairs(objetosCh) do pcall(removerChapeu, alvo) end
+	table.clear(cacheLuz)
+end
+
+-- ===== NPC ESP =====
+local npcESP = {}
+
+local function npcRoot(model)
+	return model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
+end
+
+local function isNPC(model)
+	if not model:IsA("Model") then return false end
+	if model == player.Character then return false end
+	if not model:FindFirstChildOfClass("Humanoid") then return false end
+	if Players:GetPlayerFromCharacter(model) then return false end
+	return true
+end
+
+local function limparNpcESP()
+	for model, dados in pairs(npcESP) do
+		pcall(function()
+			if dados.hl then dados.hl:Destroy() end
+			if dados.bb then dados.bb:Destroy() end
+		end)
+		npcESP[model] = nil
+	end
+end
+
+local function trackNpc(model)
+	local root = npcRoot(model)
+	if not root then return end
+	local hl = criar("Highlight", {
+		Name = "NovaNpcHL", FillColor = COL_VIS, OutlineColor = Color3.new(1, 1, 1),
+		FillTransparency = 0.5, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+	}, model)
+	local bb = criar("BillboardGui", {
+		Name = "NovaNpcBB", Size = UDim2.fromOffset(150, 26),
+		StudsOffsetWorldSpace = Vector3.new(0, 3, 0), AlwaysOnTop = true, MaxDistance = 3000,
+	}, root)
+	local lbl = criar("TextLabel", {
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+		Text = "[BOT] " .. model.Name, TextColor3 = COL_VIS,
+		Font = Enum.Font.Code, TextSize = 12, TextStrokeTransparency = 0.3,
+	}, bb)
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	if hum then
+		hum.Died:Connect(function()
+			pcall(function() hl:Destroy() bb:Destroy() end)
+			npcESP[model] = nil
+		end)
+	end
+	npcESP[model] = { hl = hl, bb = bb, lbl = lbl, root = root }
+end
+
+local function scanNpcs()
+	local char = player.Character
+	local origin = (char and char:FindFirstChild("HumanoidRootPart")) and char.HumanoidRootPart.Position or cam().CFrame.Position
+	local maxD = cfg.NpcDist * 1.6
+	local count = 0
+	for _, inst in ipairs(workspace:GetDescendants()) do
+		if inst:IsA("Model") and not npcESP[inst] and isNPC(inst) then
+			local root = npcRoot(inst)
+			if root and (root.Position - origin).Magnitude <= maxD then
+				pcall(trackNpc, inst)
+				count += 1
+				if count >= 80 then break end
+			end
+		end
+	end
+end
+
+-- ===== ESP DE CARROS =====
+local carESP = {}
+local CAR_KEYWORDS = {
+	"car", "veiculo", "veículo", "vehicle", "truck", "caminh", "bike", "moto",
+	"bus", "onibus", "ônibus", "jeep", "suv", "taxi", "táxi", "kart", "boat",
+	"barco", "plane", "aviao", "avião", "heli", "tank", "van", "pickup",
+}
+
+local function nameIsCar(inst)
+	local n = inst.Name:lower()
+	for _, k in ipairs(CAR_KEYWORDS) do
+		if n:find(k, 1, true) then return true end
+	end
+	return false
+end
+
+local function isVehicle(inst)
+	if inst:IsA("Model") then
+		if nameIsCar(inst) then return true end
+		if inst:FindFirstChildWhichIsA("VehicleSeat", true) then return true end
+		if inst:FindFirstChildWhichIsA("HingeConstraint", true) and inst.PrimaryPart then return true end
+		return false
+	elseif inst:IsA("BasePart") then
+		return nameIsCar(inst)
+	end
+	return false
+end
+
+local function carRoot(inst)
+	if inst:IsA("BasePart") then return inst end
+	return inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart")
+end
+
+local function limparCarESP()
+	for inst, dados in pairs(carESP) do
+		pcall(function()
+			if dados.hl then dados.hl:Destroy() end
+			if dados.bb then dados.bb:Destroy() end
+		end)
+		carESP[inst] = nil
+	end
+end
+
+local function trackCar(inst)
+	local root = carRoot(inst)
+	if not root then return end
+	local hl = criar("Highlight", {
+		Name = "NovaCarHL", FillColor = COL_VIS, OutlineColor = Color3.new(1, 1, 1),
+		FillTransparency = 0.55, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+	}, inst)
+	local bb = criar("BillboardGui", {
+		Name = "NovaCarBB", Size = UDim2.fromOffset(140, 26),
+		StudsOffsetWorldSpace = Vector3.new(0, 3, 0), AlwaysOnTop = true, MaxDistance = 5000,
+	}, root)
+	local lbl = criar("TextLabel", {
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+		Text = inst.Name, TextColor3 = COL_VIS, Font = Enum.Font.Code,
+		TextSize = 12, TextStrokeTransparency = 0.3,
+	}, bb)
+	carESP[inst] = { hl = hl, bb = bb, lbl = lbl, root = root }
+end
+
+local function scanCars()
+	local char = player.Character
+	local origin = (char and char:FindFirstChild("HumanoidRootPart")) and char.HumanoidRootPart.Position or cam().CFrame.Position
+	local maxD = cfg.CarDist * 1.6
+	local achados = {}
+	for _, inst in ipairs(workspace:GetDescendants()) do
+		if isVehicle(inst) then
+			local root = carRoot(inst)
+			if root and (root.Position - origin).Magnitude <= maxD then
+				local coberto = false
+				local a = inst.Parent
+				while a and a ~= workspace do
+					if achados[a] then coberto = true break end
+					a = a.Parent
+				end
+				if not coberto then achados[inst] = true end
+			end
+		end
+	end
+	for inst in pairs(achados) do
+		if not carESP[inst] then pcall(trackCar, inst) end
+	end
+end
+
+-- ===== Giro / velocidade =====
+local conexaoGiro
+local function iniciarGiro()
+	if conexaoGiro then conexaoGiro:Disconnect() end
+	conexaoGiro = RunService.RenderStepped:Connect(function()
+		local char = player.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if cfg.Spin and hrp then
+			hrp.CFrame = hrp.CFrame * CFrame.Angles(0, math.rad(15), 0)
+		end
+	end)
+end
+local function pararGiro()
+	if conexaoGiro then conexaoGiro:Disconnect() end
+	conexaoGiro = nil
+end
+
+local function resetarVelocidade()
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then hum.WalkSpeed = 16 end
+end
+
+-- ===== Anti ban (ponte para o módulo) =====
+local kickLogBox, statusHook
+local kickLogs = {}
+
+local function logKick(msg)
+	table.insert(kickLogs, 1, "• " .. tostring(msg))
+	if #kickLogs > 5 then table.remove(kickLogs) end
+	if kickLogBox then kickLogBox.Text = table.concat(kickLogs, "\n") end
+end
+
+local function rejoinAgora()
+	AB.rejoin(true)
+end
+
+local function queueRejoin()
+	if cfg._rejoining or not cfg.AutoReconnect then return end
+	cfg._rejoining = true
+	local anterior = AB.Config.AutoRejoin
+	AB.Config.AutoRejoin = true
+	AB.rejoin(false)
+	task.wait(8)
+	AB.Config.AutoRejoin = anterior
+	cfg._rejoining = false
+end
+
+local function ativarAntiKick()
+	AB.aoKickar = function(msg, tipo) logKick("[" .. tipo .. "] " .. msg) end
+	AB.Config.AntiKick = cfg.AntiKick
+	AB.Config.AutoRejoin = cfg.AutoReconnect
+	AB.install()
+	if statusHook then
+		statusHook.Text = AB.Config.HookKick and "hook ativo" or "modo compatível"
+		statusHook.TextColor3 = AB.Config.HookKick and VERDE or AMARELO
+	end
+end
+
+local function protecaoMaxima()
+	cfg.AntiKick, cfg.AutoReconnect, cfg.AntiAFK = true, true, true
+	cfg.AntiScreenshot, cfg.AntiDetector, cfg.God = true, true, true
+	AB.Config.AntiKick, AB.Config.AutoRejoin = true, true
+	AB.Config.AntiAFK, AB.Config.AntiScreenshot = true, true
+	AB.Config.Bloquear = false
+	AB.Config.Spoof = false
+	ativarAntiKick()
+end
+
+-- ===== Leitura / alternância =====
+local function ler(id)
+	if id == "AimbotForte" then return cfg.AimbotMode == "Forte" end
+	if id == "AimbotFraco" then return cfg.AimbotMode == "Fraco" end
+	if id == "NpcForte" then return cfg.NpcAimbotMode == "Forte" end
+	if id == "NpcFraco" then return cfg.NpcAimbotMode == "Fraco" end
+	return cfg[id] == true
+end
+
+local function alternar(id)
+	if id == "AimbotForte" then
+		cfg.AimbotMode = (cfg.AimbotMode == "Forte") and "None" or "Forte"
+	elseif id == "AimbotFraco" then
+		cfg.AimbotMode = (cfg.AimbotMode == "Fraco") and "None" or "Fraco"
+	elseif id == "NpcForte" then
+		cfg.NpcAimbotMode = (cfg.NpcAimbotMode == "Forte") and "None" or "Forte"
+	elseif id == "NpcFraco" then
+		cfg.NpcAimbotMode = (cfg.NpcAimbotMode == "Fraco") and "None" or "Fraco"
+	elseif id == "ESP" then
+		cfg.ESP = not cfg.ESP
+		if cfg.ESP then iniciarChapeu() else pararChapeu() end
+	elseif id == "Spin" then
+		cfg.Spin = not cfg.Spin
+		if cfg.Spin then iniciarGiro() else pararGiro() end
+	elseif id == "AntiKick" then
+		cfg.AntiKick = not cfg.AntiKick
+		AB.Config.AntiKick = cfg.AntiKick
+		if cfg.AntiKick then ativarAntiKick() end
+	elseif id == "AutoReconnect" then
+		cfg.AutoReconnect = not cfg.AutoReconnect
+		AB.Config.AutoRejoin = cfg.AutoReconnect
+	elseif id == "Fantasma" then
+		cfg.Fantasma = not cfg.Fantasma
+		AB.fantasma(cfg.Fantasma)
+	elseif id == "SpeedOn" then
+		cfg.SpeedOn = not cfg.SpeedOn
+		if not cfg.SpeedOn then resetarVelocidade() end
+	elseif id == "MaxProt" then
+		cfg.MaxProt = not cfg.MaxProt
+		if cfg.MaxProt then protecaoMaxima() end
+	else
+		cfg[id] = not cfg[id]
+	end
+end
+
+-- ===== Efeitos de execução =====
+local CODECHARS = "0123456789ABCDEF#%&@$*/+=-<>"
+local function codigoAleatorio(n)
+	local t = {}
+	for i = 1, n do
+		local k = math.random(#CODECHARS)
+		t[i] = CODECHARS:sub(k, k)
+	end
+	return table.concat(t)
+end
+
+local function pulso(ativo)
+	local linha = criar("Frame", {
+		Size = UDim2.new(1, 0, 0, 3), BackgroundColor3 = ativo and VERDE or APAGADO,
+		BackgroundTransparency = 0.15, BorderSizePixel = 0, ZIndex = 60,
+	}, janela)
+	TweenService:Create(linha, TweenInfo.new(0.34, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Position = UDim2.fromOffset(0, ALT), BackgroundTransparency = 1,
+	}):Play()
+	task.delay(0.4, function() linha:Destroy() end)
+end
+
+local function sacudir()
+	task.spawn(function()
+		for _ = 1, 4 do
+			for i, c in ipairs(camadas) do
+				c.Text = TITULO:sub(1, math.random(2, math.max(2, #TITULO) - 1)) .. simbolo()
+				c.Position = UDim2.fromOffset(14 + math.random(-5, 5), math.random(-2, 2))
+			end
+			task.wait(0.035)
+		end
+		for i, c in ipairs(camadas) do
+			c.Text = TITULO
+			c.Position = UDim2.fromOffset(14 + DESVIO[i], 0)
+		end
+	end)
+end
+
+local function executar(rotulo, id)
+	local ativo = ler(id)
+	local nome = rotulo:lower():gsub("%s+", "_"):gsub("[^%w_]", "")
+	log(string.format("> 0x%04X carregando %s.lua", math.random(0, 65535), nome), CIANO)
+	log("  " .. codigoAleatorio(24), APAGADO)
+	task.delay(0.08, function()
+		log((ativo and "[OK] " or "[--] ") .. nome .. (ativo and " ativo" or " desligado"),
+			ativo and VERDE or APAGADO)
+	end)
+	pulso(ativo)
+	if ativo then sacudir() end
+end
+
+-- ===== Construtores de linha =====
+local atualizadores, comandos = {}, {}
+local ordemVis, ordemBot, ordemExt, ordemAju, ordemFun = 0, 0, 0, 0, 0
+
+local function proximaOrdem(p)
+	if p == pVis then ordemVis += 1 return ordemVis end
+	if p == pBot then ordemBot += 1 return ordemBot end
+	if p == pExt then ordemExt += 1 return ordemExt end
+	if p == pAju then ordemAju += 1 return ordemAju end
+	ordemFun += 1 return ordemFun
+end
+
+local function addSecao(txt, p)
+	texto(p, "-- " .. txt, UDim2.new(), UDim2.new(1, -8, 0, 20), APAGADO, 11, {
+		LayoutOrder = proximaOrdem(p), TextTransparency = 0.25,
+	})
+end
+
+local function addAviso(txt, p)
+	texto(p, txt, UDim2.new(), UDim2.new(1, -8, 0, 26), AMARELO, 10, {
+		LayoutOrder = proximaOrdem(p), TextTransparency = 0.15, TextWrapped = true,
+	})
+end
+
+local function addToggle(rotulo, id, p, alias)
+	local b = botao(p, "", UDim2.new(), UDim2.new(1, -8, 0, 32))
+	b.LayoutOrder = proximaOrdem(p)
+	local traco = borda(b, APAGADO, 1, 0.85)
+	local lbl = texto(b, "> " .. rotulo, UDim2.fromOffset(10, 0), UDim2.new(1, -74, 1, 0), APAGADO, 12)
+	local tag = texto(b, "[OFF]", UDim2.new(1, -60, 0, 0), UDim2.fromOffset(52, 32), APAGADO, 12,
+		{ TextXAlignment = Enum.TextXAlignment.Right })
+
+	local function aplicar()
+		local ativo = ler(id)
+		lbl.TextColor3 = ativo and VERDE or APAGADO
+		tag.Text = ativo and "[ON]" or "[OFF]"
+		tag.TextColor3 = ativo and VERDE or APAGADO
+		traco.Color = ativo and VERDE or APAGADO
+		traco.Transparency = ativo and 0.2 or 0.85
+		b.BackgroundColor3 = ativo and PAINEL_ON or PAINEL
+	end
+	aplicar()
+	table.insert(atualizadores, { p, aplicar })
+
+	b.Activated:Connect(function()
+		alternar(id)
+		aplicar()
+		executar(rotulo, id)
+	end)
+
+	local chave = (alias or rotulo):lower():gsub("[%s_%+%-%(%)]", "")
+	comandos[chave] = function() alternar(id) aplicar() end
+	task.wait(0.015)
+end
+
+local function addStepper(rotulo, id, min, max, passo, p)
+	local f = criar("Frame", {
+		Size = UDim2.new(1, -8, 0, 32), BackgroundColor3 = PAINEL,
+		LayoutOrder = proximaOrdem(p),
+	}, p)
+	canto(f, 6)
+	borda(f, APAGADO, 1, 0.85)
+	texto(f, rotulo, UDim2.fromOffset(10, 0), UDim2.new(1, -110, 1, 0), APAGADO, 12)
+
+	local valor = texto(f, tostring(cfg[id]), UDim2.new(1, -86, 0, 0), UDim2.fromOffset(40, 32),
+		VERDE, 12, { TextXAlignment = Enum.TextXAlignment.Right })
+
+	local menos = botao(f, "-", UDim2.new(1, -44, 0, 5), UDim2.fromOffset(18, 22), 13)
+	local mais = botao(f, "+", UDim2.new(1, -22, 0, 5), UDim2.fromOffset(18, 22), 13)
+	borda(menos, VERDE, 1, 0.7)
+	borda(mais, VERDE, 1, 0.7)
+
+	local travado = false
+	local function mudar(delta)
+		if travado then return end
+		travado = true
+		cfg[id] = math.clamp(cfg[id] + delta, min, max)
+		valor.Text = tostring(cfg[id])
+		task.wait(0.09)
+		travado = false
+	end
+	menos.MouseButton1Down:Connect(function() mudar(-passo) end)
+	mais.MouseButton1Down:Connect(function() mudar(passo) end)
+	task.wait(0.015)
+end
+
+local function addAcao(rotulo, p, aoClicar)
+	local b = botao(p, rotulo, UDim2.new(), UDim2.new(1, -8, 0, 32), 12)
+	b.LayoutOrder = proximaOrdem(p)
+	b.BackgroundColor3 = Color3.fromRGB(0, 55, 36)
+	b.TextColor3 = VERDE
+	local traco = borda(b, VERDE, 1, 0.4)
+	b.Activated:Connect(function()
+		aoClicar()
+		pulso(true)
+		traco.Transparency = 0
+		task.delay(0.15, function() traco.Transparency = 0.4 end)
+	end)
+	task.wait(0.015)
+	return b
+end
+
+local function addAlvo(rotulo, parte, chave, p)
+	local b = botao(p, "> " .. rotulo, UDim2.new(), UDim2.new(1, -8, 0, 28), 12)
+	b.LayoutOrder = proximaOrdem(p)
+	local traco = borda(b, APAGADO, 1, 0.85)
+	local marca = texto(b, "[ ]", UDim2.new(1, -44, 0, 0), UDim2.fromOffset(34, 28), APAGADO, 12,
+		{ TextXAlignment = Enum.TextXAlignment.Right })
+
+	local function aplicar()
+		local ativo = (cfg[chave] == parte)
+		b.TextColor3 = ativo and VERDE or APAGADO
+		marca.Text = ativo and "[x]" or "[ ]"
+		marca.TextColor3 = ativo and VERDE or APAGADO
+		traco.Color = ativo and VERDE or APAGADO
+		traco.Transparency = ativo and 0.2 or 0.85
+	end
+	aplicar()
+	table.insert(atualizadores, { p, aplicar })
+	b.Activated:Connect(function()
+		cfg[chave] = parte
+		aplicar()
+		pulso(true)
+	end)
+	task.wait(0.015)
+end
+
+-- ===== Aba VISUAL =====
+addSecao("JOGADORES", pVis)
+addToggle("ESP CHAPÉU", "ESP", pVis, "esp")
+addToggle("CAIXA", "ChCaixa", pVis, "caixa")
+addToggle("BARRA DE VIDA", "ChVida", pVis, "vida")
+addToggle("NOME", "ChNome", pVis, "nome")
+addToggle("CHAPÉU RGB", "ChChapeu", pVis, "chapeu")
+addToggle("PARTÍCULAS", "ChParticulas", pVis, "particulas")
+addToggle("SOMBRA", "ChSombra", pVis, "sombra")
+addStepper("DISTÂNCIA ESP", "ChDist", 50, 2000, 50, pVis)
+addSecao("OUTROS", pVis)
+addToggle("ESP DE CARROS", "CarESP", pVis, "carros")
+addToggle("AIMBOT FORTE", "AimbotForte", pVis, "aimbotforte")
+addToggle("AIMBOT FRACO", "AimbotFraco", pVis, "aimbotfraco")
+addToggle("MOSTRAR FOV", "FOV", pVis, "fov")
+addToggle("IGNORAR TIME", "SafeTeam", pVis, "time")
+addToggle("LED RGB", "LEDActive", pVis, "led")
+addToggle("GIRAR", "Spin", pVis, "giro")
+addSecao("TELEPORTE", pVis)
+addAcao("ABRIR TELEPORTE", pVis, function() abrirTP() end)
+addSecao("FOCO DE MIRA", pVis)
+addAlvo("CABEÇA", "Head", "TargetPart", pVis)
+addAlvo("PEITO", "Torso", "TargetPart", pVis)
+addAlvo("BRAÇO DIREITO", "RightArm", "TargetPart", pVis)
+addAlvo("BRAÇO ESQUERDO", "LeftArm", "TargetPart", pVis)
+addAlvo("PERNAS", "Legs", "TargetPart", pVis)
+addSecao("MOVIMENTO", pVis)
+addToggle("VELOCIDADE", "SpeedOn", pVis, "speed")
+addStepper("VELOCIDADE (STUDS)", "Speed", 16, 300, 10, pVis)
+
+-- ===== Aba BOT =====
+addSecao("BOTS DO JOGO", pBot)
+addToggle("ESP DE NPC", "NpcESP", pBot, "npc")
+addSecao("AIMBOT EM NPC", pBot)
+addToggle("AIMBOT FORTE (NPC)", "NpcForte", pBot, "npcf")
+addToggle("AIMBOT FRACO (NPC)", "NpcFraco", pBot, "npcx")
+addToggle("MOSTRAR FOV (NPC)", "NpcFOV", pBot, "npcfov")
+addSecao("FOCO DE MIRA (NPC)", pBot)
+addAlvo("CABEÇA", "Head", "NpcTarget", pBot)
+addAlvo("PEITO", "Torso", "NpcTarget", pBot)
+addAlvo("BRAÇO DIREITO", "RightArm", "NpcTarget", pBot)
+addAlvo("BRAÇO ESQUERDO", "LeftArm", "NpcTarget", pBot)
+addAlvo("PERNAS", "Legs", "NpcTarget", pBot)
+
+-- ===== Aba AJUSTES =====
+addSecao("FOV", pAju)
+addStepper("TAMANHO FOV", "FOVSize", 10, 800, 10, pAju)
+addStepper("ALINHADOR FOV", "FOVPos", -300, 300, 5, pAju)
+addSecao("DISTÂNCIAS", pAju)
+addStepper("DISTÂNCIA CARRO", "CarDist", 50, 5000, 50, pAju)
+addStepper("DISTÂNCIA NPC", "NpcDist", 50, 5000, 50, pAju)
+addStepper("DISTÂNCIA TELEPORTE", "TpDist", 3, 40, 1, pAju)
+addSecao("APARÊNCIA", pAju)
+addToggle("TRANSPARÊNCIA DO PAINEL", "Transp", pAju, "transp")
+addStepper("VELO LED", "LEDSpeed", 1, 50, 1, pAju)
+addStepper("COR R", "R", 0, 255, 5, pAju)
+addStepper("COR G", "G", 0, 255, 5, pAju)
+addStepper("COR B", "B", 0, 255, 5, pAju)
+
+-- ===== Aba FUNÇÕES =====
+addSecao("PROTEÇÃO DO HUB", pFun)
+addToggle("PROTEÇÃO MÁXIMA", "MaxProt", pFun, "maxprot")
+addToggle("ANTI DETECTOR (UI)", "AntiDetector", pFun, "antidetector")
+addToggle("MODO STEALTH", "Stealth", pFun, "stealth")
+addToggle("MODO FANTASMA", "Fantasma", pFun, "fantasma")
+addToggle("ANTI KICK", "AntiKick", pFun, "antikick")
+addToggle("ANTI AFK", "AntiAFK", pFun, "antiafk")
+addToggle("ANTI SCREENSHOT", "AntiScreenshot", pFun, "antiscreen")
+addToggle("AUTO REJOIN", "AutoReconnect", pFun, "rejoin")
+addToggle("MODO DEUS", "God", pFun, "deus")
+
+statusHook = texto(pFun, "hook: aguardando ativação", UDim2.new(), UDim2.new(1, -8, 0, 18),
+	APAGADO, 11, { LayoutOrder = proximaOrdem(pFun), TextTransparency = 0.3 })
+
+local linhaKick = botao(pFun, "", UDim2.new(), UDim2.new(1, -8, 0, 30))
+linhaKick.LayoutOrder = proximaOrdem(pFun)
+borda(linhaKick, APAGADO, 1, 0.85)
+texto(linhaKick, "> KICKS BLOQUEADOS", UDim2.fromOffset(10, 0), UDim2.new(1, -44, 1, 0), APAGADO, 12)
+local seta = texto(linhaKick, "v", UDim2.new(1, -34, 0, 0), UDim2.fromOffset(24, 30), APAGADO, 12,
+	{ TextXAlignment = Enum.TextXAlignment.Right })
+
+local caixaKick = criar("Frame", {
+	Size = UDim2.new(1, -8, 0, 84), BackgroundColor3 = Color3.fromRGB(10, 14, 10),
+	Visible = false, LayoutOrder = proximaOrdem(pFun),
+}, pFun)
+canto(caixaKick, 6)
+borda(caixaKick, APAGADO, 1, 0.85)
+kickLogBox = texto(caixaKick, "nenhum kick registrado.", UDim2.fromOffset(8, 6),
+	UDim2.new(1, -16, 1, -12), APAGADO, 11, {
+		TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top,
+	})
+
+linhaKick.Activated:Connect(function()
+	caixaKick.Visible = not caixaKick.Visible
+	seta.Text = caixaKick.Visible and "^" or "v"
+	pulso(true)
+end)
+task.wait(0.05)
+
+-- ===== Aba EXTRAS =====
+addSecao("ESTATÍSTICAS", pExt)
+local caixaStats = criar("Frame", {
+	Size = UDim2.new(1, -8, 0, 84), BackgroundColor3 = PAINEL, LayoutOrder = proximaOrdem(pExt),
+}, pExt)
+canto(caixaStats, 6)
+borda(caixaStats, APAGADO, 1, 0.85)
+
+local function linhaStat(y, rotulo)
+	texto(caixaStats, rotulo, UDim2.fromOffset(10, y), UDim2.new(1, -120, 0, 24), APAGADO, 12)
+	return texto(caixaStats, "--", UDim2.new(1, -110, 0, y), UDim2.fromOffset(100, 24), VERDE, 12,
+		{ TextXAlignment = Enum.TextXAlignment.Right })
+end
+local vPlayers = linhaStat(4, "jogadores")
+local vPing = linhaStat(30, "ping")
+local vFps = linhaStat(56, "fps")
+
+addSecao("SEU PERSONAGEM", pExt)
+local vp = criar("ViewportFrame", {
+	Size = UDim2.new(1, -8, 0, 170), BackgroundColor3 = Color3.fromRGB(16, 24, 18),
+	BorderSizePixel = 1, BorderColor3 = VERDE, Ambient = Color3.new(1, 1, 1),
+	LightColor = Color3.new(1, 1, 1), LightDirection = Vector3.new(-0.3, -1, -0.7),
+	LayoutOrder = proximaOrdem(pExt),
+}, pExt)
+canto(vp, 6)
+local vpAviso = texto(vp, "carregando personagem...", UDim2.new(), UDim2.fromScale(1, 1),
+	APAGADO, 12, { TextXAlignment = Enum.TextXAlignment.Center })
+local vpCam = criar("Camera", {
+	FieldOfView = 40, CFrame = CFrame.lookAt(Vector3.new(0, 1, 9), Vector3.new(0, 1, 0)),
+}, vp)
+vp.CurrentCamera = vpCam
+
+addSecao("CONEXÃO", pExt)
+addAcao("RECONECTAR AGORA", pExt, function()
+	cfg._rejoining = false
+	queueRejoin()
+end)
+
+addSecao("CRÉDITOS", pExt)
+for _, creditos in ipairs({ "executor: delta", "versão do hub: 6.0", "criadores: mz studio", "créditos: mz mod" }) do
+	local l = texto(pExt, creditos, UDim2.new(), UDim2.new(1, -8, 0, 22), APAGADO, 11, {
+		LayoutOrder = proximaOrdem(pExt), BackgroundColor3 = PAINEL,
+		BackgroundTransparency = 0, TextXAlignment = Enum.TextXAlignment.Center,
+	})
+	canto(l, 6)
+	task.wait(0.01)
+end
+
+local btnDiscord = addAcao("COPIAR LINK DO DISCORD", pExt, function()
+	if setclipboard then
+		setclipboard("https://discord.gg/q8gpA7CnF")
+		btnDiscord.Text = "LINK COPIADO!"
+		task.delay(2, function() btnDiscord.Text = "COPIAR LINK DO DISCORD" end)
+	else
+		btnDiscord.Text = "ERRO: SEM SUPORTE"
+		task.delay(2, function() btnDiscord.Text = "COPIAR LINK DO DISCORD" end)
+	end
+end)
+
+-- ===== Preview 3D =====
+local previewModel
+local function limparPreview()
+	if previewModel then pcall(function() previewModel:Destroy() end) end
+	previewModel = nil
+end
+
+local function montarPreview()
+	limparPreview()
+	local char = player.Character
+	if not char then return end
+	local arch = char.Archivable
+	if not arch then pcall(function() char.Archivable = true end) end
+	local ok, clone = pcall(char.Clone, char)
+	if not arch then pcall(function() char.Archivable = false end) end
+	if not ok or not clone then
+		vpAviso.Text = "personagem indisponível"
+		return
+	end
+	for _, d in ipairs(clone:GetDescendants()) do
+		if d:IsA("BasePart") then
+			d.Anchored = true
+			d.CanCollide = false
+			d.Massless = true
+			d.Transparency = 0
+		end
+	end
+	local hum = clone:FindFirstChildOfClass("Humanoid")
+	if hum then pcall(function() hum:Destroy() end) end
+	local raiz = clone:FindFirstChild("HumanoidRootPart") or clone:FindFirstChildWhichIsA("BasePart")
+	if not raiz then
+		pcall(function() clone:Destroy() end)
+		vpAviso.Text = "personagem indisponível"
+		return
+	end
+	clone.PrimaryPart = raiz
+	local okPiv = pcall(function() clone:PivotTo(CFrame.new(0, 0, 0)) end)
+	if not okPiv then
+		pcall(function()
+			local base = raiz.CFrame
+			for _, d in ipairs(clone:GetDescendants()) do
+				if d:IsA("BasePart") then d.CFrame = base:ToObjectSpace(d.CFrame) end
+			end
+		end)
+	end
+	local altura = 5
+	pcall(function() altura = math.max(clone:GetExtentsSize().Y, 2) end)
+	vpCam.CFrame = CFrame.lookAt(Vector3.new(0, 0.5, altura * 1.9), Vector3.new(0, 0, 0))
+	clone.Parent = vp
+	previewModel = clone
+	vpAviso.Visible = false
+end
+
+-- ===== Painel de teleporte =====
+local tpFrame = criar("Frame", {
+	AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(300, 340), BackgroundColor3 = FUNDO,
+	Visible = false, ZIndex = 900, ClipsDescendants = true,
+}, gui)
+canto(tpFrame, 8)
+local tpStroke = borda(tpFrame, VERDE, 2)
+criar("UIGradient", {
+	Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, VERDE),
+		ColorSequenceKeypoint.new(1, ROXO),
+	}),
+}, tpStroke)
+
+local tpHeader = criar("Frame", {
+	Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = PAINEL,
+	BackgroundTransparency = 0.2, ZIndex = 901, Active = true,
+}, tpFrame)
+texto(tpHeader, "> teleporte", UDim2.fromOffset(10, 0), UDim2.new(1, -160, 1, 0), VERDE, 14, { ZIndex = 902 })
+
+local tpVoltar = botao(tpHeader, "VOLTAR", UDim2.new(1, -108, 0, 6), UDim2.fromOffset(56, 26), 10)
+tpVoltar.ZIndex = 902
+borda(tpVoltar, VERDE, 1, 0.5)
+local tpClose = botao(tpHeader, "x", UDim2.new(1, -46, 0, 6), UDim2.fromOffset(36, 26), 12)
+tpClose.ZIndex = 902
+borda(tpClose, ROSA, 1, 0.5)
+
+local tpList = criar("ScrollingFrame", {
+	Position = UDim2.fromOffset(8, 44), Size = UDim2.new(1, -16, 1, -52),
+	BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 2,
+	ScrollBarImageColor3 = VERDE, CanvasSize = UDim2.new(),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y, ZIndex = 902,
+}, tpFrame)
+criar("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, tpList)
+
+local function voltarCamera()
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		cam().CameraSubject = hum
+		cam().CameraType = Enum.CameraType.Custom
+	end
+end
+
+local function teleportarPara(alvo)
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local destinoRoot = alvo.Character and alvo.Character:FindFirstChild("HumanoidRootPart")
+	if not (hrp and destinoRoot) then return end
+	local destino = destinoRoot.CFrame * CFrame.new(0, 0, cfg.TpDist)
+	hrp.CFrame = CFrame.new(destino.Position, Vector3.new(destinoRoot.Position.X, destino.Position.Y, destinoRoot.Position.Z))
+	voltarCamera()
+	log("[tp] " .. alvo.Name, CIANO)
+end
+
+local tpRodando = false
+local function montarListaTP()
+	for _, c in ipairs(tpList:GetChildren()) do
+		if c:IsA("Frame") then c:Destroy() end
+	end
+	local ordemTp = 0
+	for _, alvo in ipairs(Players:GetPlayers()) do
+		if alvo ~= player then
+			ordemTp += 1
+			local row = criar("Frame", {
+				Size = UDim2.new(1, -8, 0, 40), BackgroundColor3 = PAINEL,
+				LayoutOrder = ordemTp, ZIndex = 903,
+			}, tpList)
+			canto(row, 6)
+			borda(row, APAGADO, 1, 0.8)
+			texto(row, alvo.DisplayName .. " (@" .. alvo.Name .. ")", UDim2.fromOffset(10, 0),
+				UDim2.new(1, -84, 1, 0), alvo.Team and alvo.Team.TeamColor.Color or APAGADO, 11,
+				{ TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 903 })
+
+			local bVer = botao(row, "ver", UDim2.new(1, -76, 0, 5), UDim2.fromOffset(32, 30), 10)
+			bVer.ZIndex = 903
+			borda(bVer, CIANO, 1, 0.6)
+			local bTp = botao(row, "tp", UDim2.new(1, -40, 0, 5), UDim2.fromOffset(32, 30), 10)
+			bTp.ZIndex = 903
+			borda(bTp, VERDE, 1, 0.5)
+
+			bVer.Activated:Connect(function()
+				local hum = alvo.Character and alvo.Character:FindFirstChildOfClass("Humanoid")
+				if hum then
+					cam().CameraSubject = hum
+					cam().CameraType = Enum.CameraType.Custom
+				end
+			end)
+			bTp.Activated:Connect(function() teleportarPara(alvo) end)
+		end
+	end
+end
+
+function abrirTP()
+	tpFrame.Visible = true
+	montarListaTP()
+	if not tpRodando then
+		tpRodando = true
+		task.spawn(function()
+			while tpFrame.Visible and gui.Parent do
+				task.wait(2)
+				if tpFrame.Visible then montarListaTP() end
+			end
+			tpRodando = false
+		end)
+	end
+end
+
+tpClose.Activated:Connect(function() tpFrame.Visible = false end)
+tpVoltar.Activated:Connect(voltarCamera)
+task.wait(0.05)
+
+-- ===== Comandos =====
+local conexoes = {}
+
+local function limparConsole()
+	for _, l in ipairs(linhas) do l:Destroy() end
+	table.clear(linhas)
+end
+
+entrada.FocusLost:Connect(function(enter)
+	if not enter then return end
+	local bruto = entrada.Text
+	local cmd = (bruto:lower():gsub("[%s_%-]", ""))
+	entrada.Text = ""
+	if cmd == "" then return end
+	log("> " .. bruto, CIANO)
+
+	if cmd == "clear" then
+		limparConsole()
+	elseif cmd == "help" then
+		log("help clear sobre tp | toggles: esp chapeu caixa vida nome carros fov giro speed deus antikick fantasma", VERDE)
+	elseif cmd == "sobre" then
+		log("[+] " .. NOME .. " v1.0 | base mz uriel 6.0 | anti-ban v7.3", VERDE)
+	elseif cmd == "tp" then
+		abrirTP()
+	elseif comandos[cmd] then
+		comandos[cmd]()
+		pulso(true)
+		log("[OK] " .. cmd .. " alternado", VERDE)
+	else
+		log("[x] comando não encontrado", ROSA)
+	end
+end)
+
+-- ===== Arrasto com clamp =====
+local arrastando, inicio, posInicial
+barra.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+		arrastando, inicio, posInicial = input, input.Position, janela.Position
+		local c
+		c = input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then
+				arrastando = nil
+				c:Disconnect()
+			end
+		end)
+	end
+end)
+
+table.insert(conexoes, UserInputService.InputChanged:Connect(function(input)
+	if not arrastando then return end
+	if input ~= arrastando and input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+	local d = input.Position - inicio
+	local v = cam().ViewportSize
+	local meia = Vector2.new(LARG, ALT) * escala.Scale / 2
+	janela.Position = UDim2.new(
+		0.5, math.clamp(posInicial.X.Offset + d.X, -v.X / 2 + meia.X, v.X / 2 - meia.X),
+		0.5, math.clamp(posInicial.Y.Offset + d.Y, -v.Y / 2 + meia.Y, v.Y / 2 - meia.Y)
+	)
+end))
+
+local conexaoEscala
+local function ligarEscala()
+	if conexaoEscala then conexaoEscala:Disconnect() end
+	local c = cam()
+	if c then
+		conexaoEscala = c:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+			escala.Scale = escalaIdeal()
+		end)
+	end
+end
+ligarEscala()
+table.insert(conexoes, workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+	ligarEscala()
+	escala.Scale = escalaIdeal()
+end))
+
+-- ===== Eventos de jogador =====
+local function ligarJogador(alvo)
+	alvo.CharacterRemoving:Connect(function()
+		local esp = objetosCh[alvo]
+		if esp then definirVisivel(esp, false) end
+	end)
+end
+for _, alvo in ipairs(Players:GetPlayers()) do
+	if alvo ~= player then ligarJogador(alvo) end
+end
+table.insert(conexoes, Players.PlayerAdded:Connect(function(alvo) ligarJogador(alvo) end))
+table.insert(conexoes, Players.PlayerRemoving:Connect(function(alvo)
+	pcall(removerChapeu, alvo)
+end))
+
+-- ===== Loops de sistema =====
+local quadros, tempo = 0, 0
+table.insert(conexoes, RunService.RenderStepped:Connect(function(dt)
+	quadros += 1
+	tempo += dt
+	if tempo >= 0.5 then
+		status.Text = string.format("FPS %d | %s", math.round(quadros / tempo), os.date("%H:%M:%S"))
+		quadros, tempo = 0, 0
+	end
+	for _, c in ipairs(chuva) do
+		c.y += c.vel * dt
+		if c.y > ALT then
+			c.y = -170
+			c.label.Text = coluna()
+		end
+		c.label.Position = UDim2.fromOffset(c.x, c.y)
+	end
+	for i = 1, #atualizadores do
+		local a = atualizadores[i]
+		if a[1].Visible then a[2]() end
+	end
+end))
+
+task.spawn(function()
+	while gui.Parent do
+		task.wait(2)
+		if cfg.NpcESP or cfg.NpcAimbotMode ~= "None" then pcall(scanNpcs) end
+	end
+end)
+
+task.spawn(function()
+	while gui.Parent do
+		task.wait(2)
+		if cfg.CarESP then pcall(scanCars) end
+	end
+end)
+
+table.insert(conexoes, RunService.RenderStepped:Connect(function()
+	if not (cfg.NpcESP or cfg.NpcAimbotMode ~= "None") then
+		if next(npcESP) then limparNpcESP() end
+		return
+	end
+	local origin = cam().CFrame.Position
+	for model, dados in pairs(npcESP) do
+		pcall(function()
+			local root = dados.root
+			if not root or not root.Parent then
+				dados.hl:Destroy() dados.bb:Destroy()
+				npcESP[model] = nil
+				return
+			end
+			local d = (root.Position - origin).Magnitude
+			if d > cfg.NpcDist then
+				dados.hl:Destroy() dados.bb:Destroy()
+				npcESP[model] = nil
+				return
+			end
+			dados.hl.Enabled = cfg.NpcESP
+			dados.bb.Enabled = cfg.NpcESP
+			dados.lbl.Text = string.format("[BOT] %s • %dm", model.Name, math.floor(d))
+		end)
+	end
+end))
+
+table.insert(conexoes, RunService.RenderStepped:Connect(function()
+	if not cfg.CarESP then
+		if next(carESP) then limparCarESP() end
+		return
+	end
+	local origin = cam().CFrame.Position
+	for inst, dados in pairs(carESP) do
+		pcall(function()
+			local root = dados.root
+			if not root or not root.Parent then
+				dados.hl:Destroy() dados.bb:Destroy()
+				carESP[inst] = nil
+				return
+			end
+			local d = (root.Position - origin).Magnitude
+			if d > cfg.CarDist then
+				dados.hl:Destroy() dados.bb:Destroy()
+				carESP[inst] = nil
+				return
+			end
+			dados.lbl.Text = string.format("%s • %dm", inst.Name, math.floor(d))
+		end)
+	end
+end))
+
+-- Loop visual / aimbot
+table.insert(conexoes, RunService.RenderStepped:Connect(function()
+	local c = cam()
+	fovFrame.Visible = cfg.FOV or cfg.NpcFOV
+	fovFrame.Size = UDim2.fromOffset(cfg.FOVSize * 2, cfg.FOVSize * 2)
+	fovFrame.Position = UDim2.new(0.5, 0, 0.5, cfg.FOVPos)
+
+	local cor = corReal()
+	local fundoEscuro = Color3.new(cor.R * 0.12, cor.G * 0.14, cor.B * 0.12)
+	janela.BackgroundColor3 = fundoEscuro
+	janela.BackgroundTransparency = cfg.Transp and 0.8 or 0.05
+	tpFrame.BackgroundColor3 = fundoEscuro
+
+	local corBorda
+	if cfg.LEDActive then
+		corBorda = Color3.fromHSV((tick() * (cfg.LEDSpeed / 10)) % 1, 1, 1)
+	else
+		corBorda = cor
+	end
+	fovStroke.Color = corBorda
+	tpStroke.Color = corBorda
+
+	local alvoParte, menor = nil, cfg.FOVSize
+	local centro = Vector2.new(c.ViewportSize.X / 2, c.ViewportSize.Y / 2 + cfg.FOVPos)
+
+	if cfg.AimbotMode ~= "None" then
+		for _, alvo in ipairs(Players:GetPlayers()) do
+			if alvo ~= player then
+				local char = alvo.Character
+				local ignorar = cfg.SafeTeam and alvo.Team == player.Team
+				if char and not ignorar then
+					local hum = char:FindFirstChild("Humanoid")
+					if hum and hum.Health > 0 then
+						local parte = getPrecisePart(char, cfg.TargetPart)
+						if parte then
+							local pos, vis = c:WorldToViewportPoint(parte.Position)
+							if vis then
+								local d = (Vector2.new(pos.X, pos.Y) - centro).Magnitude
+								if d <= cfg.FOVSize and d < menor then
+									menor, alvoParte = d, parte
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	if cfg.NpcAimbotMode ~= "None" then
+		for model, dados in pairs(npcESP) do
+			pcall(function()
+				local root = dados.root
+				if root and root.Parent then
+					local hum = model:FindFirstChildOfClass("Humanoid")
+					if hum and hum.Health > 0 then
+						local parte = getPrecisePart(model, cfg.NpcTarget)
+						if parte then
+							local pos, vis = c:WorldToViewportPoint(parte.Position)
+							if vis then
+								local d = (Vector2.new(pos.X, pos.Y) - centro).Magnitude
+								if d <= cfg.FOVSize and d < menor then
+									menor, alvoParte = d, parte
+								end
+							end
+						end
+					end
+				end
+			end)
+		end
+	end
+
+	if alvoParte then
+		local forca = (cfg.AimbotMode == "Forte" or cfg.NpcAimbotMode == "Forte") and 1 or 0.15
+		c.CFrame = c.CFrame:Lerp(CFrame.new(c.CFrame.Position, alvoParte.Position), forca)
+	end
+end))
+
+-- Stealth
+table.insert(conexoes, RunService.RenderStepped:Connect(function()
+	if cfg.Stealth then
+		if janela.Visible then janela.Visible = false end
+		if icone.Visible then icone.Visible = false end
+	elseif not cfg.AntiScreenshot then
+		if not icone.Visible and not janela.Visible then icone.Visible = true end
+	end
+end))
+
+-- Anti AFK
+pcall(function()
+	table.insert(conexoes, player.Idled:Connect(function()
+		if cfg.AntiAFK then
+			pcall(function()
+				VirtualUser:CaptureController()
+				VirtualUser:ClickButton2(Vector2.new())
+			end)
+		end
+	end))
+end)
+
+task.spawn(function()
+	while gui.Parent do
+		task.wait(45)
+		if cfg.AntiAFK then
+			pcall(function()
+				VirtualUser:CaptureController()
+				VirtualUser:ClickButton2(Vector2.new())
+			end)
+		end
+	end
+end)
+
+-- Anti screenshot
+task.spawn(function()
+	local hud = playerGui:WaitForChild("ScreenshotHud", 15)
+	if not hud then return end
+	local function checar()
+		if not cfg.AntiScreenshot then return end
+		local ativo = false
+		pcall(function() ativo = hud.Enabled and hud.Visible end)
+		if ativo then
+			janela.Visible = false
+			icone.Visible = false
+			tpFrame.Visible = false
+		else
+			if not cfg.Stealth then icone.Visible = true end
+		end
+	end
+	pcall(function() hud:GetPropertyChangedSignal("Enabled"):Connect(checar) end)
+	pcall(function() hud:GetPropertyChangedSignal("Visible"):Connect(checar) end)
+end)
+
+-- Anti detector
+task.spawn(function()
+	while true do
+		task.wait(1)
+		if cfg.AntiDetector then
+			if not gui.Parent then AB.esconder(gui) end
+			if not gui.Enabled then pcall(function() gui.Enabled = true end) end
+		end
+	end
+end)
+
+-- Deus / velocidade
+task.spawn(function()
+	while gui.Parent do
+		task.wait(0.4)
+		if cfg.God then
+			local char = player.Character
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			if hum then
+				hum.MaxHealth = math.huge
+				hum.Health = math.huge
+			end
+		end
+	end
+end)
+
+task.spawn(function()
+	while gui.Parent do
+		task.wait(0.15)
+		if cfg.SpeedOn then
+			local char = player.Character
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			if hum and hum.WalkSpeed ~= cfg.Speed then hum.WalkSpeed = cfg.Speed end
+		end
+	end
+end)
+
+-- Estatísticas
+local frames = 0
+table.insert(conexoes, RunService.RenderStepped:Connect(function() frames += 1 end))
+task.spawn(function()
+	while gui.Parent do
+		task.wait(1)
+		vPlayers.Text = #Players:GetPlayers() .. " / " .. Players.MaxPlayers
+		local ping = 0
+		pcall(function() ping = math.floor(Stats.Network.ServerStatsItem["Data Ping"]:GetValue()) end)
+		vPing.Text = ping .. " ms"
+		vFps.Text = tostring(frames)
+		frames = 0
+	end
+end)
+
+-- Preview periódico
+task.spawn(function()
+	task.wait(1)
+	pcall(montarPreview)
+	while gui.Parent do
+		task.wait(3)
+		pcall(montarPreview)
+	end
+end)
+player.CharacterAdded:Connect(function()
+	task.wait(1.5)
+	pcall(montarPreview)
+end)
+table.insert(conexoes, RunService.RenderStepped:Connect(function()
+	if previewModel and previewModel.Parent then
+		pcall(function() previewModel:PivotTo(CFrame.Angles(0, (tick() * 0.8) % (math.pi * 2), 0)) end)
+	end
+end))
+
+-- ===== Glitch no título =====
+task.spawn(function()
+	while gui.Parent do
+		task.wait(math.random(10, 25) / 10)
+		for _ = 1, 5 do
+			local p = math.random(2, math.max(2, #TITULO))
+			local falso = TITULO:sub(1, p - 1) .. simbolo() .. TITULO:sub(p + 1)
+			for i, c in ipairs(camadas) do
+				c.Text = falso
+				c.Position = UDim2.fromOffset(14 + math.random(-4, 4), math.random(-1, 1))
+			end
+			task.wait(0.05)
+		end
+		for i, c in ipairs(camadas) do
+			c.Text = TITULO
+			c.Position = UDim2.fromOffset(14 + DESVIO[i], 0)
+		end
+	end
+end)
+
+-- ===== Limpeza =====
+gui.Destroying:Connect(function()
+	pararChapeu()
+	for _, c in ipairs(conexoes) do c:Disconnect() end
+	limparNpcESP()
+	limparCarESP()
+	pararGiro()
+	AB.fantasma(false)
+end)
+
+-- =========================================================
+-- ===== ABERTURA: ASAS EM CARACTERES ======================
+-- =========================================================
+DADOS = {
+[[
+
+
+                  4                                                                              4
+                  64                                                                            55
+                  675                                                                          475
+                  5775                                                                        4773
+                  37775                                                                     247772
+                   577742                                                                  257673
+        454         5777544                                                              2467774         44
+         67544       47766754                                                         345676774       3466
+         26776665544  2476677654                                                   34567766753   444567772
+          3677777776655213444566545323                                       3235335665555312345667777763
+            47777666666677666544543466643                                 346777545444667666677777777763
+             23567777776677777775564336773                               35774235766777777765777777642      43
+    356555555542344455443223555456677556773                             35766567666544453323444445443566665673
+     467777777777766666667777776666776577771                            2777776766666777676655666677777777774
+       46777777777766764566776544566766677762                          1777766776544456776643677777777777764
+        4566677777776643201323677653457677674                         157767676554677632211234566676666643
+          335666666654445665566633445645675672                        3767765565553256644566555565666665345
+       4567777766676567777665210276772255675661                      2764665634766741024566777656766677777763
+     4577766777776557777775333444436217655537672                    276646656702633433333577777655777777777762
+     367777777654457767641256655422115726613556733                2377452373374123245566642356577555666677653
+       346534456677654322577666524444310741245567533            326777542163013444525776775223356777655323
+         34577776676444477777720376562223121555577753323     2325776655523333335557403677777544566666777755
+        4677766677544666777430007667434533441355656767751  14677766545333534564376670002467665544467766777742
+      35776777775446765332000102777306664366266445464777611577756656563355346560077750110012335664556777777752
+     45776777643466764442122210376301767136534443455376672177674364454646640667201475011220134457766534666644
+      54565321366666554113322123301116740573432356754557700667544665316417703772010122102332235566667622
+           3377666655312443312321222053002325456553342753002763454555545233012621321233124443224666667753
+          34766766642245554124432333320102554677754655520  05546756677755520111233322344124554322567777774
+         477677554214566552245433444312257446766317744312  016467724667763662322444424453135565530346667664
+        344454334236566662155543445422332157764215642411    115547423566761343324555335553036666652  3344
+                 365766531456543565424430475443454342523    4032535433446760234335555355652136666652
+                27667553 35665346553244312103566425304        404535554401312444255563466643 36776752
+               3777652  34666526665334541202756506534          22561665620223555336665366663  24577763
+              3564533   267673376642555413057761072              0702767613336564166671576763    34443
+                        477670476632656423157601 2                432277612326566147673176773
+                       3676632676614766344265402                    50365225256672176753376754
+                       37773  5774167663542544                       1344326357763 4773  36773
+                       4742   5753357752652573                        366146427773 3773   3364
+                       3      472  47722762173                         56066506773  273      3
+                               4   47623762 3                          33 47623773   4
+                                   473 3752                               374 355
+                                    3   62                                 54  43
+
+
+
+
+]],
+[[
+
+
+        3
+        53          54                                                                        34          55
+        762         573                                                                      274         374
+        5774        4762                                                                     573        4773
+        477753      47762                                                                   5774      357773
+35      3777764     277763                                                                 47773     367775      43
+ 664     37777764    477763                                                               37676    35777773    3463
+ 477654   477777754  3676762                                                             477674  346767774  345673
+  47777644 3777777754 3776674                                                          3476675 436777777324467774
+   377777763267777777641576775                                                        26767731467767776336777774
+    3577777775567777667523566763                                                  4  36766542677677765467777764
+ 454 22577776755676776677653345652364                                           4622565443567767776665667776423444
+ 37767524667776567776655566755444437754                                      4367635433566665556667764777652366672
+  377777766655644777766644457776532377743                                   3677732346777633556777763455566777772
+   357766777655433477777764215777753246763                                34777523677775213577777732346677767752
+    3467777766765411246666675234666664467753                             25776446667653245765665311456667777743
+       45677776665654455536777654454577677763                           3777777754544467777445555665667777532
+ 365455432445566534777776425777775442467777773                         277777753453567777523577777435554433466563
+  57777777766554321135777663467766547766777776                         57777766764666776534777764112244667777775
+   45777766666665443101335554334444335544567772                       27766655653354543234554220023456677777764
+    3467777777666643221000003665544320123456773                       3766543311244345664100001233456777777642
+       34445556654432222211677777765424666545753                     35764366642456777777720222223345556433
+        3335666665555432111135777644325665754662                     267566676513456777751012334555666675444
+     4446777777666544211222102321333445324656573                     375466444334334233200122123456666667776544
+    357777677767643223454223320047665431255555562                   2655666621346666400122234432234677777777753
+      4566666553334456543454211777654443441435673                  347655234324456777711344334555432356666542
+         334422366766534665322244544554322135566733               1376655313244555465421235643466665422
+            3477777644576533431321576564443355456741            3267665552223366674132134345764366677743
+           36767765456765345436525766614665323456677322      32247765552336561277773354255346675346777763
+          47777763367765356436643442200766343244556776641   3567776654433355640124532474356446676336777773
+         3546544157766536763565552111007733654565545467772227775565566446326740211124567356754666751454554
+               26767635776546654234320274067236314553767740776753644344367017502333255565466753676762
+              3777651477663676523543012200520332366545667105776547642343053012113444255664566752677763
+              4554425777636766346552231002455455453453755010663444546644553101322445436676467675244543
+                   57775167664365631432157645777534754540  04645754777765465213423656436676267674
+                  367531376643766514431453467765327645211   03446733667774256234425666356675156762
+                   3   376743666613554220277542346522302    302335733457774022345426666457673  43
+                       476427767225553333630334553442323     03243454434346323255632767724674
+                       3432476720665534421047665235114         20444555430023435666037675 354
+                           677405766535321376660162              055166675024534667306774
+                           674 3666644531157750053                16036776113543667633474
+                           54  3767336632465111 4                  4 3126631356357763 253
+                               476704754555300                        103443467427672
+                               3762356615662                            2563277514773
+                               462  4750662                              1741674  46
+                                3   472 52                                43 373   3
+                                    33                                        3
+
+
+
+
+]],
+[[
+           4                                                                                               3
+           66                                                                                             45
+           5764                                                                                         3575
+           477753                                                                                      46774
+   35       5777753                                                                                  3677772      4
+   47633    27777774                                                                               34777774     456
+    677654   377776752                                                                            267777773  436775
+    37777764432777767653        2                                                                377777773 34677773
+    357776777630477777764       20                                                     0       3676777761366777674
+     3677776677623677776754      03                                                   20     347667777525777777762
+       5777777677645677766644    314                                                 500    466667776457767777753
+        35777777667666777766554   353                                               400   35666777665676677776324533
+   565554223577777776666666655654  573                                             3224 446666666677767777642356775
+   3777777643334677777676676665444424743                                          247404554556776767777643346777772
+    3677666777644234567777777765334304753                                        357403344667777777753334677766773
+     3477777667777643222357777666666302665                                      377102367767777643223567776777763
+       3456777777777654432356554577655333553                                  4364135567645665422434667777777642
+   444443225555667766644777776653576667674563                                266456755775346667776346677666641344433
+   37777777776665444333214777776543345467777752                            3377677534542246777773113545666667777774
+    36776666666776665432100145565675577666777763                          25777777677646556664200224566666666667743
+      4577776666666554432444555543452366677777774                        2777777766664343444554454455566677777754
+        343455555555443214777766653342445777777773                       67777777654223355667777612456666565433
+      45334555555565544331356655555677644567777774                      477777776764677544566662012445556554435535
+    3577777777776666555322000244443321343456777673                      357777766443322234454100134556667777777673
+     357776666666655433222237677665433776533346673                      26776453245675345666776232234555666667762
+       3555666555543334565346766655431223565555673                      2666743455323234567677535553334565566554
+          4444431245677666522335333333247756454574                      2666455667631122434533135677664324433
+              3356777666553222212566654534542465753                     3766544463463455541121334556677642
+            347777666555434654257666542025436765573                    26656764454012556677545643345667777644
+          356777677655433676644766654332321465345743                   376544546342233457677445664345667677764
+         5776666665552356765644434225544204532256673                  277766223330344443354333566764346666677753
+         35676666453246676664444210665532376344356673               1477774442465124566621233345667763145666643
+           43353453366676654455442575642334117655657752            34776544565046333576651345544567767413444
+                  4767766435664421566304533056343456676343     333477765534357314354036642235665456676763
+                24767666456665522433302756215036534466777751  35777766555564146035572023354246666436766763
+                5766655156676633554311565201027523555655777503777735564653564021035742125564356667626777764
+               47665442576766325654224432011045125323643677704777545542362137201211343314556535667752446663
+               4443   4766663356653245432211223322256732667402767337652323313122333255442567763576674
+                     376756327665523554423145553355443445550305745554444335543123443455542566761567763
+                     376534367666235655232566424766416755411 01556765667642566632455346664267673 34663
+                     243   37665236666424332116776415745520   1445572467776234452356535667236774
+                           37643157665345431277743357233214   40331452457766112343566436675 3475
+                           443  37766335442243233554241133      313345434546523354466713675   23
+                                377633665433103566425413         2044355452011235545674 274
+                                277406655443127664044             306316666123246663673  43
+                                 53 27653342157650052               3702777413435674072
+                                    37653542356104                   42315742244366723
+                                    3772664343300                       0144435624763
+                                    37317631652                          13642674066
+                                    42 3772272                            2750675 33
+                                       275343                              25 473
+                                        63                                    263
+                                        3                                      2
+
+
+
+
+]],
+[[
+
+
+
+                      23444234333354                                               43333343444444
+                   344566666667777776534                                       3456777777766665323
+               433444433113666677777777643                                   457777777766652113454444
+               3234544556776666667777777763                                3677777777666656665444432234
+            34566677676777655666567677777774                              477777776567766556777665666543
+          45677776653124455654467766666777774                            477777777665566444556513577776653
+        3677777754322210267665355455666667675                           277777665566764455673000124577777643
+      3677776543344544457777345443456445656672                          2776765665343344477674333222246777763
+    467766433455655556554330376674454334246573                         2765666424432555641444445444553234577754
+  446622445666665467775300006676327652553345672                        375663355556536766100035766545665432346754
+     236777776545777531122443422044204743643565                       16666553474257214424310014777654677665213433
+    26776677656775322233356554321111053175354472                     167635566255012102344653310135776556767763
+   3777777645443233334445666542233433212514345573                   16666422562232332213565743421113467667776773
+   566554222223455335654676522234554453332115556742                2675655113445524445323566734532332224456777773
+       312445666534666545532333655447434530323666752             337776444335433655555633234554665335443210355544
+      2466666663356665545444525766357046612553556677433      233377775546631555047456565344423556663355554323
+     3676766764466666545655533767437105730366534555576751  225777666543456202772057167664556644666664356665632
+    37767777436667665456655444773033105402337434445655777222777667555544355013711142067744656543666675347666653
+   4777776414766766546666633644202332121030552423346267676077676364444446241342113231045436656643667666237776773
+  477765441676677753666665265541245412212104121245762557730576563665132032022411135342233436666643677667215677762
+  4444   3676777733766666356562245521321224433344543516550 076534554442334233113226543134434766774277777733436675
+         476777622766767346664145551343156533566653665530  026557556665346653124424644225563576667417777662    433
+        3777754327767673466662355532442575337666305754511   05557746667742666414432655424666357666732577775
+        47543   5767673276665155652354233137774234732321    40344652667673034523452465633666526767773 357773
+               37777752676661466642554233475543565333303     1324353357767213433554366661566650777774   4553
+               377773 36767307667236652434214566524314         105464335657334325663476731766732677753
+               47753  3677523766505664254214766714422          33246544342322453566417676057773 257763
+               5742    6763 37672176643652466761072               063566530235644666057763 5773   5773
+               44      463  2765237664464266762123                 5136766233664276722776  266     343
+                            2772 27661664466600                     23147654356517763 374   24
+                             35  36750663674501                       00764434762475   53
+                                  473 2745564                          255444473 263
+                                   4  3574573                           37456172  3
+                                       176273                           3617624
+                                        4702                             3073
+                                         44                               34
+
+
+
+
+]],
+[[
+
+
+
+                               33456654                                     34664534
+                            3133466677753                                  37777656523
+                          322566676767774                                 27777765655322
+                       4333467777776777771                                27777777777775334
+                     311125776666666777774                               177777766766577521124
+                    22224465357765666667771                             14777766765776457653212
+                    423565436774376456677761                            377776655764677334564234
+                  43026666565332333576666674                           17775677743532357545574135
+                35105777625655554543433565672                         15756654354433554563576761254
+               4302777630576776475552344556671                       1476555442255765766760367772045
+             4410576533147777604545256455555762                     2476655654733557246677613457750254
+            430166444545665320011221322434555752                   237557525424412112024777435335761144
+           33227656765654322111232235541124556762                 16767444115543323211123345446544662044
+          3 347767766676544223344415740444355667742             317766653441257623443223334676577667631 3
+           3477777667775542235555247200666354466776323       2116776563455741027516444323445776677767752 3
+          3576777657775551224676222000554345554456777641   1466776654554534532014025655213555776577776763
+         2576777656766651043775222011260047634346666577732167774655554447610351001135666114666776577776672
+         47677764676664103455332401211103730344344635767704776754523445116700212113322574013666675467777663
+        2767774367666211144325553022211123004124476246675027775247632123013120222024433332022566676247777752
+       36777632777631122345456562233123113442354552426660205754335545543432123234215555334222235667722577774
+       57752237764211233455466641333222575335666426645410  16546745777743466332345146654443322113567722346775
+      4754 135533222334356556663244233353246765415745430   024467724667762355433443366645543332212335533123564
+      43   354323324454466557751454244310476643347435204    1144374224567611343245426775565344332333333442   4
+          264443433555457656773255335441373143555233331     3133435544443661345345534775566445443344344463
+          2745455355564677567415553465412104556535403         403357566510213564466516755666455543554554563
+          56555543666647774661156535664131476560453             2346756671132566466613756767455553465555473
+         36655653476664777132 36653666223277651062               052266675143666366643544767466564466556575
+         3775565266676377634  3775176514327742124                 3303477733337507772 323777566565366657665
+         47656651676671661    3775177316355301                       403576240661676    3677567667257666755
+         5765764076677064      473 47036344301                       30233535134 373     376277667337766754
+         5766763077676233      34  33 373561                           3352464    4       65177677327776743
+         4766761177673                37255                             37217             243677673 5766731
+         3766742 57672                 7314                              5334                477773 377774
+         376673  47772                 44                                2                   37776  267772
+         277673  37752                  4                                                     6774   3776
+          5764    573                                                                         1763    573
+          3752    261                                                                         163     25
+           43      3                                                                           3       3
+            1
+
+
+
+
+]],
+[[
+
+
+
+                                    445644                               345444
+                                  4577777763                            467777644
+                                3431124455763                          277543321224
+                               20014777777771                          4777777640002
+                             42005777776777752                        1777776777750023
+                            410477777756777774                       167777767766773004
+                           30167576656776677773                     247777677656666750034
+                         43027767755676447677771                    2777667467566676652025
+                       44105675773577435774577761                  177766575467766567656003
+                      4301765656437530476446757752                177576644752637755576471014
+                     330374466656421454312655476761             327766666613355026567565274014
+                    3 2661477767623677312473555557632          247657546453127762266776650563
+                     36305767675256676025432645445576323    2337764475333466057663366675660354
+                    3420576776415776600373341264263667760 3167766642462242570076664155676660244
+                   34305767643156677200133551472264653677017765556224604541400277674245776550334
+                   4 1475653434767740110266606306346236571275705452117146630000676663344565423 43
+                    21776656516677301110477206007041225570277633116105107650110067665155555751
+                    177676652477730021222740210110325355300472352032013047302110047674266666760
+                   17777664246654011213333021101122344440  0363443120012144131110046774256676761
+                  177776741465440122323431233011026425411  01364463010132023313310154554256677771
+                 267776741466651022342454345300046414201    21351463101432244344210255464156677762
+                 576666405767401123453554245300453132204    303220241016434543543110167664146677763
+                47667521377631122345535653562011024303        3053010006635653554212114777313567675
+               37676422365321123355653666466001025311          1253111056356545653232202566222457774
+              3576522335532222334556646664760011550              261110563665466553432121245332245772
+              275222334433332344466674766275022023               141020362776576653443233334433321244
+              33 234444454443454566664777071031 2                   3111507765767635543444444433333
+                 354555555553465576774777151141                      031307744777646653444454454443
+                 36556555555456557777057405003                        30407723777646664455555565564
+                 3766655566646665777702722311                         31206613777647665565565466565
+                 476765666665776677773 53 2                             2 33 2777537676566566467665
+                 47776566666577737764  2                                     2677307676666667457676
+                 37775377677677707731                                         077237776676667447675
+                 3777137767767762570                                          0363 3776577667517775
+                  674 4777776772 53                                            33  25766777775 4774
+                  462 377777675                                                     1744777774  573
+                   3   57777750                                                      322777773   4
+                       3777741                                                        22777752
+                        47732                                                           25773
+                        2640                                                             072
+                         43                                                               33
+
+]],
+[[
+
+
+
+                                      355654                          455543
+                                   3467777776                        577777752
+                                  257766764672                      275577677623
+                                323775476467763                    257764675575124
+                               30165546547777771                  26777775564554003
+                             52026547655675777764                2477776676656556002
+                            300476676666666677773                277776766666676672004
+                           30066765666775467566763              35777657747766766774003
+                         2101756646753733675666773              177677457727647755765124
+                        231376555576134266357675672            267757756454442576567552 4
+                       3 2376665665345575227356566731        217767656644357433566667453
+                        2375676675456567623316466567542    334776657425336577575566666254
+                       23644766753766547306513565445777323277756554742573277656754666761653
+                      2472476674277573260474245443556477107765544647424770345566743776760542
+                     257127667317766723106535514535534573276436526524443700435576731776740453
+                    2570076773067773335201446307425126470175512614721554302643267771057673045
+                   366007676104775213462016561170232243500543433406506564026543257750046671035
+                   5520377511457512455610177504002233340101533412005057740175554136631037740214
+                  44  1663123444236566710077121011554511  13544312112057301665564334542245704 14
+                 43  2445333555544656661215101103631220   41221551010105311665554455653435311  2
+                 3   4456454656545556651332010135302230    0332146300101331566554455664545412   3
+                    3537564566554556662133213111014514      3253102101223313766554555643656123
+                    514755456655456665123421321015612        026510213124321676654455553666404
+                    1075654666544666632345313130371            3720223315422276654366663566711
+                   4056654566654566622335531422 42              43 1233165331366653666654666403
+                    26665465665277741344562152  2                3 214316543313766346666266763
+                    57666366672276302344670213                      12307645420377417667347775
+                   37777137665056211344567022                        23177554320357147675077673
+                   57674067761243212455676                              47555332223315777017775
+                  277741377522334323565674                              376554432323324773027772
+                  477323375133446334565672                              377655543444432364320674
+                  663034442244556345665762                               576665534654431344401462
+                  4  26555245565635676672                                275666654655543345524 43
+                     3666535566653667663                                  46676664665564355642
+                     4767247666744777712                                  32576664576666134853
+                     47650776776277775                                      377775477667317762
+                     47633767774277762                                       47777177767614763
+                     461 377777237773                                        2577705777763 46
+                      4  277774 4772                                          357623777763  2
+                         377753 362                                             46  47776
+                         46772                                                   3   2775
+                          562                                                         274
+                          33                                                           33]],
+[[
+
+
+
+                                 3445643                                   3566553
+                            4444454567763                                35777545544545
+                        421101246555346773                              3677645666542001234
+                     3321112366677657777763                             377777765556543122123
+                     3444445544445766777772                            24777776466544465435433
+                   3566546766677676566677761                           3777766665766665565456533
+                24676555545666654546767777753                         3777777567644455653464456543
+              3467754676556653245567575567774                        2777767753565643456546664467643
+            3477755566666654126764424456667773                       577677566324467523556766663367743
+           467522566667764113776763544456667762                     37777666555646667623456777774215765
+          3563137777776534456666403765345577772                    2576666562467304665555645777777411444
+            237777776435556443210076334356655771                  327766666451367112324655743577777742
+           25777765314665765543222231421764466661                23766565544340332233466755752235777763
+          37776521235766776554223434353463357557613             3276564545344554432344567754763210366774
+        367634312457746776554224555306562244536677413         21676745654414664544434454667537754312324664
+       4653   234676467665633336657007601464364576765432   233677756553555305712655456455667536754314   464
+      34     34566546766663342666730360055456445555577741 16776666446513665105307666466466667535665423    43
+            4666665676776346037673022000713753544445676720577762543352632573001027666066466767535666633     3
+          2466766657776434420576101330022075115146627657406767337643324403322013026770066457777446666642
+         356676663777523332115410134312133422223474236771027564265443234332042132005730246337777266666752
+        2576767624543334343122112344212454432444333425510 036445455564335564331333104312334333675156666752
+        577777533334454354323322345412376521566532765420  3155477356665423575312443122224534533353147766752
+       577776214455455345433442345532332102677551572330    035347515667650044332444324333653554444423777675
+      3777543154555663465324443556513430015775334731211     103346334576640133434554343424654565444521577773
+     36553  25556567356653355346665244312255334434413        312644544453621344346553444436653666555523456773
+     44     47566674465652555456663355323124455336303         20563555450132255436564554535664466666663  3454
+           3766667436666346554666624652331566660552             370265663034145535665465544666447666663
+           476677636666536665567642565243167672063               520766741352466337665565645767447766762
+          3776674466666456665676713663263157770 3                351376742353466507775576664666745777673
+          377774076667546666577761476246244672                      277543264266505775576675576774377674
+          37774 57777745667647773 475165254650                       465342662674 3675377677277676227775
+          4763  6777764767761774  37127535641                        215543671372  3750777671577774 3675
+          35    6767716767750752   3 3752762                           4743763363   442777774277773  255
+                677742777773 54      275073                            374175  2       477774 47773    3
+                5774 4777753          54 4                              33173          277763 26774
+                4752 367773           34                                  353           6774   376
+                363   5775                                                 3            3772    54
+                 3    3772                                                               63
+                       56                                                                3
+                       43
+
+
+
+
+]],
+[[
+
+
+
+             3
+            363                                                                                        4
+            4773                                                                                      76
+            37773                                                                                   3476
+            3777733                                                                                26775
+             4777753   34                                                                  3      357775
+    454      37776762   54                                                                36     2676773      44
+    376544    377767743 374                                                              375    4776776     3573
+    357777544  47777675424743                                                           4772  257667773  3457763
+     3777777754127777676415762                                                        2477524477677773235777673
+      37777667773367776666136654                                                     2577503676677761367767674
+       36777666776346777656323553                                                   3765414776677732577667775
+         47777666666665654775433542334                                           223533336766776545776677775
+   444    3467776537776543367776577777654                                    4453466564477744532576666777522  344
+   36776665212467743677765424677556677777653                              346777776776677632456775367765314666773
+    37777777764333321477777644455566666777763                            367777776575466424777775345444677777774
+     37777766777754211135555467776567667777775                          377777776775577676666652122356777677774
+      36777766655665335666653124565445567777773                        367777777654466653245432224666666777773
+        3577777765554225777776454555567766677762                       3777777656755654456777763355667777763
+          22345555555431123444456776325346677772                       377766665334677645765301245666665322
+    454455554556666666554222344335544664555476753                     3677667666566534223211223455556655455565643
+     37777777777667765577777776543435744742565672                     276564653663653456667667744566667777777763
+      3667666655654432125677777676542117625645674                     37456547547124466667777632466666667777743
+        445677765544421101234334213444350373565661                   1755756646324454256654300124566777777653
+          44321343344333211000000466565215307635742                 26655741730245666200000011233233333223
+           43456666665443211000067666423321142465752               2475635512223256667501111234566666665434
+         356777776655443211221017776324544354144657623           227765621343445323677710111123566666777776544
+       45777766666654321123321233120066664554233455775123      32577755432354355650133441123332245777767777773
+        456666666533233454313443101046672176435425456777543  257776645435446722766311123442244443334577777653
+          344434212456655324654223315773027724752554465777322777646455346616740577203224466224556655313444
+               3366666643466542344216520017506714422554767704767626425315710740036613432456753466666764
+              3576666533576543465422322111300510422475347760377453674222156023012330345424567523566767752
+             267666653466664356553244311220012333555442466210475354555544310002143222556434567743677766773
+            26766663467666535765424553133213553466653756410 1065574476764443112225442355653466775156776764
+            44554414766764367664245562343157435665317645301  03456733666742661232454424666644667751445433
+                  5766774477665246553354223116764325624313    11546623457740322442555425667744767763
+                 5767661376666346654255422226523345523132     31334544333473122443365642766773377773
+                376654327766634666435553233220355532520         3044556640122423553566633767771346663
+                  4   3677762567673465533432127776054 4          126356674023433564466672376774    4
+                      277652377673366643554213776006               3307766114543666357676047775
+                      4643 36767507666246541247321 3                2334762145535665076772 3676
+                           3777433766407654345500                     20664345634767237673   54
+                           3773  3765127663354401                      12543466527673 3773
+                            54   2742 376734662                         2463376605773  573
+                                  43  37670572                           27427762376    4
+                                       676135                             353574  54
+                                       473  3                                373  3
+                                        53                                   34
+                                                                              2
+
+
+
+
+]]
+}
+
+function aberturaAsas()
+	local COLS, ROWS, PROP = 116, 60, 1.4
+	local FONTE = Enum.Font.Code
+	local CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#$%@*+=?{}[]"
+	local CIANO_A = Color3.fromRGB(127, 233, 255)
+	local BRANCO_A = Color3.fromRGB(244, 243, 255)
+	local ESCURO_A = Color3.fromRGB(7, 6, 15)
+	local HEX_A = { "#55557F", "#6E6F9C", "#8788B6", "#A1A3CD", "#B9BBE0", "#D0D2EE", "#E7E8F9", "#FFFFFF" }
+
+	local function sorteio()
+		local i = math.random(#CHARS)
+		return CHARS:sub(i, i)
+	end
+	local function px(v) return math.floor(v + 0.5) end
+	local function novo(classe, props, pai)
+		local o = Instance.new(classe)
+		for k, v in pairs(props) do pcall(function() o[k] = v end) end
+		o.Parent = pai
+		return o
+	end
+	local function textoA(props, pai)
+		props.BackgroundTransparency = 1
+		return novo("TextLabel", props, pai)
+	end
+	local function tween(obj, tempo, alvo)
+		TweenService:Create(obj, TweenInfo.new(tempo), alvo):Play()
+	end
+
+	local camera = cam()
+	while camera.ViewportSize.X < 10 do task.wait() end
+	local tela = camera.ViewportSize
+	local TAM, CW, CHv = 19, 0, 0
+	repeat
+		TAM = TAM - 1
+		CW = TextService:GetTextSize(string.rep("M", 100), TAM, FONTE, Vector2.new(100000, 100)).X / 100
+		CHv = CW * PROP
+	until TAM <= 4 or (COLS * CW <= tela.X * 0.96 and ROWS * CHv <= tela.Y - 84)
+	local LARG_A, ALT_A = math.ceil(COLS * CW), math.ceil(ROWS * CHv)
+	local topo = math.max(0, math.floor((tela.Y - ALT_A - 84) / 2))
+
+	local guiA = novo("ScreenGui", {
+		Name = "AberturaAsas", IgnoreGuiInset = true, ResetOnSpawn = false,
+		DisplayOrder = 100, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	}, playerGui)
+	guiA:SetAttribute("NovaCLI", true)
+	AB.esconder(guiA)
+	local fundoA = novo("TextButton", {
+		Size = UDim2.fromScale(1, 1), Text = "", AutoButtonColor = false,
+		BorderSizePixel = 0, BackgroundColor3 = Color3.new(1, 1, 1),
+	}, guiA)
+	novo("UIGradient", { Rotation = 90, Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, ESCURO_A),
+		ColorSequenceKeypoint.new(0.45, Color3.fromRGB(36, 30, 82)),
+		ColorSequenceKeypoint.new(1, ESCURO_A) }) }, fundoA)
+	local capa = novo("Frame", {
+		Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 10,
+	}, guiA)
+	local asa = novo("Frame", {
+		BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, 0, 0, topo + px(ALT_A / 2)),
+		Size = UDim2.fromOffset(LARG_A, ALT_A),
+	}, fundoA)
+	local tituloA = textoA({
+		Position = UDim2.fromOffset(0, topo + ALT_A - 6), Size = UDim2.new(1, 0, 0, 36),
+		Text = "", Font = Enum.Font.Garamond, TextSize = 28, TextColor3 = BRANCO_A,
+	}, fundoA)
+	local botaoA = novo("TextButton", {
+		Visible = false, AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, topo + ALT_A + 32), Size = UDim2.fromOffset(170, 34),
+		Text = "Iniciar", Font = Enum.Font.GothamBold, TextSize = 16,
+		TextColor3 = ESCURO_A, BackgroundColor3 = BRANCO_A,
+	}, fundoA)
+	novo("UICorner", { CornerRadius = UDim.new(1, 0) }, botaoA)
+	local logA = textoA({
+		Position = UDim2.new(0, 0, 1, -18), Size = UDim2.new(1, 0, 0, 16),
+		Text = "", Font = FONTE, TextSize = 12, TextColor3 = Color3.fromRGB(141, 138, 184),
+	}, fundoA)
+	task.wait(0.1)
+
+	local quadros = {}
+	local function construir(n)
+		local montando = n == 1
+		local cont = novo("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Visible = montando }, asa)
+		local q = { cont = cont, linhas = {}, blocos = {}, cels = {} }
+		local y = 0
+		for linha in (DADOS[n] .. "\n"):gmatch("([^\n]*)\n") do
+			local cels = {}
+			for x, trecho in linha:gmatch("()(%d+)") do
+				for i = 1, #trecho do
+					local col = x + i - 2
+					local dist = math.sqrt((col - COLS / 2) ^ 2 + ((y - ROWS * 0.55) * PROP) ^ 2) / (COLS * 0.6)
+					local c = {
+						x = col, y = y, tom = tonumber(trecho:sub(i, i)) + 1, ch = sorteio(),
+						t = (0.4 + dist * 3 + math.random() * 0.35) * (LEVE and 1.7 or 1),
+					}
+					cels[#cels + 1] = c
+					q.cels[#q.cels + 1] = c
+				end
+				if not LEVE then
+					local bloco = novo("Frame", {
+						BorderSizePixel = 0, BackgroundColor3 = Color3.new(1, 1, 1),
+						BackgroundTransparency = montando and 1 or 0.55,
+						Position = UDim2.fromOffset(px((x - 1) * CW), px(y * CHv)),
+						Size = UDim2.fromOffset(px((x - 1 + #trecho) * CW) - px((x - 1) * CW), px((y + 1) * CHv) - px(y * CHv)),
+					}, cont)
+					local pontos, total = {}, math.min(20, math.max(2, #trecho))
+					for k = 0, total - 1 do
+						local f = k / (total - 1)
+						local i = 1 + px(f * (#trecho - 1))
+						pontos[k + 1] = ColorSequenceKeypoint.new(f, Color3.fromHex(HEX_A[tonumber(trecho:sub(i, i)) + 1]))
+					end
+					novo("UIGradient", { Color = ColorSequence.new(pontos) }, bloco)
+					q.blocos[#q.blocos + 1] = bloco
+				end
+			end
+			if #cels > 0 then
+				local rotulo = textoA({
+					ZIndex = 2, RichText = true, Text = "", Font = FONTE, TextSize = TAM,
+					TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.fromOffset(LARG_A + 40, TAM),
+					Position = UDim2.fromOffset(0, px((y + 0.5) * CHv - TAM / 2)),
+				}, cont)
+				q.linhas[#q.linhas + 1] = { rotulo = rotulo, cels = cels }
+			end
+			y = y + 1
+		end
+		quadros[n] = q
+		return q
+	end
+
+	local function escrever(linha, t)
+		local saida, col, atual = {}, 0, nil
+		for _, c in ipairs(linha.cels) do
+			if not t or t >= c.t then
+				local cor = (t and t - c.t < 0.15) and "#7FE9FF" or HEX_A[c.tom]
+				if c.x > col then saida[#saida + 1] = string.rep(" ", c.x - col) end
+				if cor ~= atual then
+					saida[#saida + 1] = (atual and "</font>" or "") .. '<font color="' .. cor .. '">'
+					atual = cor
+				end
+				saida[#saida + 1] = c.ch
+				col = c.x + 1
+			end
+		end
+		if atual then saida[#saida + 1] = "</font>" end
+		linha.rotulo.Text = table.concat(saida)
+	end
+
+	local function pronta(n)
+		local q = construir(n)
+		for _, l in ipairs(q.linhas) do escrever(l) end
+		return q
+	end
+
+	local MAX_QUADROS = LEVE and 3 or #DADOS
+	local q1 = construir(1)
+	local TMAX = 0
+	for _, c in ipairs(q1.cels) do TMAX = math.max(TMAX, c.t) end
+
+	local voando = {}
+	local passoVoando = math.max(1, math.floor(#q1.cels / (LEVE and 700 or 400)))
+	for i = 1, #q1.cels, passoVoando do
+		local c = q1.cels[i]
+		local tx, ty = (c.x + 0.5) * CW, (c.y + 0.5) * CHv
+		local ang, raio = math.random() * 6.283, LARG_A * (0.5 + math.random() * 0.6)
+		voando[#voando + 1] = {
+			rotulo = textoA({
+				ZIndex = 3, Visible = false, Text = c.ch, Font = FONTE, TextSize = TAM,
+				TextColor3 = CIANO_A, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(30, 30),
+			}, asa),
+			sx = LARG_A / 2 + math.cos(ang) * raio, sy = ALT_A / 2 + math.sin(ang) * raio,
+			tx = tx, ty = ty, fim = c.t, dur = 0.7 + math.random() * 0.5,
+			giro = (tx < LARG_A / 2 and -1 or 1) * CW * (6 + math.random() * 14),
+		}
+	end
+
+	local function revelarNome()
+		local letras = {}
+		for _, cp in utf8.codes(NOME) do letras[#letras + 1] = utf8.char(cp) end
+		for k = 1, #letras * 3 do
+			local s = {}
+			for i, l in ipairs(letras) do s[i] = (i <= k / 3 or l == " ") and l or sorteio() end
+			tituloA.Text = table.concat(s, " ")
+			task.wait(0.07)
+		end
+		botaoA.Visible = true
+	end
+
+	local t, acum = 0, 0
+	local pronto, tPos, atual, avisou = false, 0, 1, false
+
+	task.spawn(function()
+		task.wait(0.9)
+		for n = 2, MAX_QUADROS do
+			if pronto or not guiA.Parent then break end
+			pronta(n)
+			task.wait(LEVE and 1.4 or 0.5)
+		end
+	end)
+
+	local conexao
+	conexao = RunService.RenderStepped:Connect(function(dt)
+		local ok, erro = pcall(function()
+			t += dt
+			if not pronto then
+				for i = #voando, 1, -1 do
+					local p = voando[i]
+					local k = (t - (p.fim - p.dur)) / p.dur
+					if k >= 1 then
+						p.rotulo:Destroy()
+						table.remove(voando, i)
+					elseif k > 0 then
+						local e = 1 - (1 - k) ^ 3
+						local dx, dy = p.tx - p.sx, p.ty - p.sy
+						local h = math.sin(e * math.pi) * p.giro / math.max(1, math.sqrt(dx * dx + dy * dy))
+						p.rotulo.Visible = true
+						p.rotulo.Position = UDim2.fromOffset(px(p.sx + dx * e - dy * h), px(p.sy + dy * e + dx * h))
+						p.rotulo.TextSize = px(TAM * (1 + (1 - e) * 2))
+						if math.random() < 0.2 then p.rotulo.Text = sorteio() end
+					end
+				end
+				acum += dt
+				if acum > (LEVE and 0.12 or 0.06) then
+					acum = 0
+					for _, l in ipairs(q1.linhas) do escrever(l, t) end
+					logA.Text = "injetando asas... " .. math.floor(math.min(1, t / TMAX) * 100) .. "%"
+				end
+				if t > TMAX + 0.2 then
+					pronto, tPos = true, 0
+					for _, b in ipairs(q1.blocos) do tween(b, 0.8, { BackgroundTransparency = 0.55 }) end
+					for _, l in ipairs(q1.linhas) do escrever(l) end
+					logA.Text = "pronto para iniciar"
+					capa.BackgroundTransparency = 0.75
+					tween(capa, 0.6, { BackgroundTransparency = 1 })
+					botaoA.Visible = true
+					task.spawn(revelarNome)
+				end
+			else
+				tPos += dt
+				local n = math.floor(tPos / 0.16) % MAX_QUADROS + 1
+				if n ~= atual and quadros[n] then
+					local q = quadros[n]
+					for _ = 1, 4 do
+						local l = q.linhas[math.random(#q.linhas)]
+						for _, c in ipairs(l.cels) do
+							if math.random() < 0.3 then c.ch = sorteio() end
+						end
+						escrever(l)
+					end
+					quadros[atual].cont.Visible = false
+					q.cont.Visible = true
+					atual = n
+				end
+			end
+		end)
+		if not ok and not avisou then
+			avisou = true
+			warn("[NovaCLI] abertura: " .. tostring(erro))
+			botaoA.Visible = true
+		end
+	end)
+
+	fundoA.Activated:Connect(function()
+		if not pronto then t += 100 end
+	end)
+
+	local sinal = Instance.new("BindableEvent")
+	local clicado = false
+
+	botaoA.Activated:Connect(function()
+		if clicado then return end
+		clicado = true
+		botaoA.Visible = false
+		tituloA.Visible = false
+		logA.Visible = false
+		local painelA = novo("Frame", {
+			BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 108),
+			Position = UDim2.fromOffset(0, topo + ALT_A - 4),
+		}, fundoA)
+		local consoleA = textoA({
+			Size = UDim2.new(1, 0, 0, 66), Font = FONTE, TextSize = 14, Text = "",
+			TextColor3 = CIANO_A, TextYAlignment = Enum.TextYAlignment.Bottom,
+		}, painelA)
+		local trilho = novo("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 72),
+			Size = UDim2.new(0.6, 0, 0, 6), BackgroundColor3 = Color3.fromRGB(55, 48, 110),
+			BorderSizePixel = 0,
+		}, painelA)
+		local barraA = novo("Frame", {
+			Size = UDim2.fromScale(0, 1), BackgroundColor3 = CIANO_A, BorderSizePixel = 0,
+		}, trilho)
+		local fila = {}
+		local function mostrar(msg)
+			fila[#fila + 1] = msg
+			if #fila > 4 then table.remove(fila, 1) end
+			consoleA.Text = table.concat(fila, "\n")
+		end
+		mostrar("> iniciando injeção...")
+		task.wait(0.6)
+		for i, nome in ipairs(SCRIPTS) do
+			mostrar(string.format("> [0x%04X] injetando %s", math.random(0, 65535), nome))
+			tween(barraA, 0.42, { Size = UDim2.fromScale(i / #SCRIPTS, 1) })
+			task.wait(0.6)
+			fila[#fila] = "[OK] " .. nome
+			consoleA.Text = table.concat(fila, "\n")
+		end
+		mostrar("> validando assinatura...")
+		task.wait(0.7)
+		local avisoOk = textoA({
+			Size = UDim2.new(1, 0, 0, 14), Position = UDim2.fromOffset(0, 88),
+			Text = "[OK] assinatura esp injetada com sucesso", Font = FONTE,
+			TextSize = 12, TextColor3 = CIANO_A, TextTransparency = 0.25,
+			TextXAlignment = Enum.TextXAlignment.Center,
+		}, painelA)
+		avisoOk.Visible = true
+		task.wait(1.3)
+		tween(capa, 0.45, { BackgroundTransparency = 0 })
+		task.wait(0.5)
+		conexao:Disconnect()
+		guiA:Destroy()
+		sinal:Fire()
+	end)
+
+	task.spawn(function()
+		for _ = 1, 120 do
+			if clicado then return end
+			task.wait(0.5)
+		end
+		if not clicado then
+			clicado = true
+			if conexao then conexao:Disconnect() end
+			if guiA then guiA:Destroy() end
+			sinal:Fire()
+		end
+	end)
+
+	sinal.Event:Wait()
+	sinal:Destroy()
+end
+
+-- =========================================================
+-- ===== INÍCIO ============================================
+-- =========================================================
+task.spawn(function()
+	if not aberturaRodando then
+		aberturaRodando = true
+		pcall(aberturaAsas)
+		aberturaFeita = true
+	end
+	local limite = 0
+	while not aberturaFeita and limite < 400 do
+		limite += 1
+		task.wait(0.1)
+	end
+
+	task.wait(0.4)
+	escala.Scale = escalaIdeal() * 0.7
+	janela.Visible = true
+	abrirAba("vis")
+	TweenService:Create(escala, TweenInfo.new(0.35, Enum.EasingStyle.Back), { Scale = escalaIdeal() }):Play()
+	AB.mostrar(true)
+
+	task.wait(0.6)
+	local boot = {
+		{ "[+] asas injetadas — ambiente pronto", VERDE },
+		{ "[+] chapeu.lua / npc.lua / carros.lua", VERDE },
+		{ "[+] aimbot.lua / teleporte.lua", VERDE },
+		{ "[+] anti_ban.lua v7.3 (modo compatível, hooks opcionais)", VERDE },
+		{ "[OK] assinatura esp injetada com sucesso", CIANO },
+	}
+	for _, linha in ipairs(boot) do
+		log(linha[1], linha[2])
+		task.wait(0.12)
+	end
+	task.wait(0.3)
+	log("[!] esp desligado — ative em VISUAL > ESP CHAPÉU", AMARELO)
+	task.wait(0.2)
+	log("[!] digite 'help' para ver os comandos", AMARELO)
+end)
+
+if cfg.AntiKick then
+	task.spawn(function()
+		task.wait(1)
+		pcall(ativarAntiKick)
+	end)
+end 
